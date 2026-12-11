@@ -27,6 +27,7 @@ __all__ = [
     "BACKGROUND_MODES",
     "PRIVACY_MODES",
     "PROFILES",
+    "SEGMENTATION_MODELS",
     "STUDIO_BINDINGS",
     "StudioSettings",
     "settings_paths",
@@ -34,6 +35,7 @@ __all__ = [
 
 BACKGROUND_MODES = ("off", "blur", "replace", "green", "black")
 PRIVACY_MODES = ("card", "black", "blur")
+SEGMENTATION_MODELS = ("selfie", "multiclass")
 
 SETTINGS_FILENAMES = ("studio.json", "studio.yaml", "studio.yml")
 
@@ -116,6 +118,7 @@ class StudioSettings:
     blur_strength: int = 51
     background_image: str = ""
     mask_smoothing: float = 0.55
+    segmentation_model: str = "selfie"
 
     # --- framing and light ----------------------------------------------
     auto_frame: bool = False
@@ -159,6 +162,11 @@ class StudioSettings:
             problems.append("blur_strength must be between 3 and 201")
         if not 0.0 <= self.mask_smoothing < 1.0:
             problems.append("mask_smoothing must be in [0, 1)")
+        if self.segmentation_model not in SEGMENTATION_MODELS:
+            problems.append(
+                f"segmentation_model must be one of {', '.join(SEGMENTATION_MODELS)}; "
+                f"got {self.segmentation_model!r}"
+            )
         if not 1.0 <= self.max_zoom <= 4.0:
             problems.append("max_zoom must be between 1.0 and 4.0")
         if not 0.0 <= self.light_strength <= 1.0:
