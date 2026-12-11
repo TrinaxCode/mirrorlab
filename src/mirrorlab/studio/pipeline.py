@@ -220,6 +220,8 @@ class StudioPipeline:
                 except Exception as exc:
                     log.warning("segmentation failed on frame %d: %s", self._index, exc)
             work = self.background.apply(work, mask, motion_frame=seg_frame)
+        else:
+            self._idle_segmenter()
         timings["background"] = (time.perf_counter() - t0) * 1000.0
 
         # ---- framing -------------------------------------------------------
@@ -252,6 +254,15 @@ class StudioPipeline:
             shutter_level=self.shutter.level,
             timings_ms=timings,
         )
+
+    def _idle_segmenter(self) -> None:
+        """Tell the segmenter it is not in use, so a past failure streak is forgotten."""
+        resetter = getattr(self.segmenter, "reset", None)
+        if callable(resetter):
+            try:
+                resetter()
+            except Exception as exc:  # idling must never cost a frame
+                log.debug("segmenter reset failed: %s", exc)
 
     def cover_frame(self, now: Optional[float] = None) -> np.ndarray:
         """A fully covered frame, for when the camera itself is lost.

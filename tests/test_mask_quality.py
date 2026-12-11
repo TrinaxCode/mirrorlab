@@ -356,3 +356,22 @@ class TestSegmentationModelSettings:
     def test_invalid_segmentation_model_is_rejected(self, bad_model):
         with pytest.raises(ValueError, match="segmentation_model"):
             StudioSettings.from_mapping({"segmentation_model": bad_model})
+
+
+class TestPrivacyFloor:
+    def test_far_background_plateau_is_zeroed_but_edges_stay_soft(self):
+        prob = np.zeros((96, 128), np.float32)
+        prob[20:76, 30:60] = 1.0  # the person
+        prob[10:86, 100:124] = 0.3  # far-away plateau: the real room
+        prob[20:76, 60:64] = 0.7  # soft edge next to the person
+        alpha = refine_mask(prob, feather=3, guide=np.full((96, 128, 3), 128, np.uint8))
+        assert float(alpha[10:86, 100:124].max()) == 0.0
+        assert float(alpha[40:56, 36:54].min()) > 0.9
+        assert float(alpha[40:56, 60:64].max()) > 0.0  # the soft edge next to the person survives
+
+    def test_plateau_is_zeroed_without_a_guide_too(self):
+        prob = np.zeros((64, 64), np.float32)
+        prob[20:50, 10:25] = 1.0
+        prob[5:60, 45:60] = 0.3
+        alpha = refine_mask(prob, feather=5)
+        assert float(alpha[5:60, 45:60].max()) == 0.0

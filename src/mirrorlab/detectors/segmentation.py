@@ -180,6 +180,16 @@ def refine_mask(
                 prob = np.where(suppress_zone, 0.0, prob).astype(np.float32, copy=False)
                 core = kept
 
+    # Privacy floor: soft probabilities survive only in a narrow band around the
+    # confident core. A far-away mid-probability plateau is the real room, and
+    # keeping it would let it show through the replacement background.
+    band_k = max(3, max(int(feather), 2 * int(guided_radius) + 1) | 1)
+    if core.any():
+        band = cv2.dilate(core, np.ones((band_k, band_k), np.uint8)) > 0
+    else:
+        band = np.zeros(core.shape, dtype=bool)
+    prob = np.where(band, prob, 0.0).astype(np.float32, copy=False)
+
     # Close small interior pinholes on the confident core only, keeping outer edges soft.
     if core.any():
         closed_core = cv2.morphologyEx(core, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
@@ -317,6 +327,7 @@ class SelfieSegmenter:
         self._last_mask: Optional[np.ndarray] = None
         self._last_mask_at = 0.0
         self._expiry_logged = False
+        self._degraded = False
 
         try:
             from mediapipe.tasks.python import BaseOptions, vision
@@ -435,14 +446,23 @@ class SelfieSegmenter:
             log.info("Segmentation recovered after %d failed frames", self.consecutive_failures)
         self.consecutive_failures = 0
         self._expiry_logged = False
+        self._degraded = False
         return refined
 
     @property
     def degraded(self) -> bool:
-        """``True`` while failures have outlasted the stale-mask budget (output is fail-closed)."""
-        if self.consecutive_failures == 0:
-            return False
-        return self._mask_expired()
+        """``True`` while the latest :meth:`process` call returned ``None`` because of failures.
+
+        It reflects observed calls only: it clears on the next success or on
+        :meth:`reset`, and never turns true just because time passed.
+        """
+        return self._degraded
+
+    def reset(self) -> None:
+        """Forget the failure streak; call it when the segmenter is not in use."""
+        self.consecutive_failures = 0
+        self._expiry_logged = False
+        self._degraded = False
 
     def _mask_expired(self) -> bool:
         return (
@@ -456,10 +476,12 @@ class SelfieSegmenter:
         self.consecutive_failures += 1
         self.last_error = error
         if self._mask_expired():
+            self._degraded = True
             if not self._expiry_logged:
                 self._expiry_logged = True
                 log.warning("Segmentation keeps failing (%s); hiding the whole background", error)
             return None
+        self._degraded = False
         return self._last_mask
 
     def _extract(self, result: object) -> Optional[np.ndarray]:

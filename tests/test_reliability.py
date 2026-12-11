@@ -358,6 +358,25 @@ class TestPerFrameIsolation:
         assert seen[0] >= DEGRADED_AFTER_FAILURES  # not before N consecutive failures
         assert "pipeline_failing" not in sink.codes[-1]  # cleared once frames succeed again
 
+    def test_persistent_failure_with_effects_off_switches_to_the_cover(self, monkeypatch):
+        flaky_pipeline(monkeypatch, lambda call: call > 3)
+        total = DEGRADED_AFTER_FAILURES + 10
+        session = make_session()
+        session.run(max_frames=total)
+        frames, cover = session.sink.frames, session.pipeline.cover_frame()
+        assert np.array_equal(frames[10], frames[2])  # a short outage still repeats the last good frame
+        assert all(
+            np.array_equal(frame, cover) for frame in frames[-5:]
+        )  # a long one never freezes the picture
+
+    def test_the_cover_is_dropped_once_frames_succeed_again(self, monkeypatch):
+        failing = range(3, 3 + DEGRADED_AFTER_FAILURES + 2)
+        flaky_pipeline(monkeypatch, lambda call: call in failing)
+        session = make_session()
+        session.run(max_frames=DEGRADED_AFTER_FAILURES + 12)
+        cover = session.pipeline.cover_frame()
+        assert not np.array_equal(session.sink.frames[-1], cover)
+
     def test_a_failing_snapshot_does_not_drop_the_frame(self, tmp_path, monkeypatch):
         blocker = tmp_path / "not-a-dir"
         blocker.write_text("x", encoding="utf-8")
@@ -678,6 +697,92 @@ class TestStaleMask:
         segmenter, inner, _clock, _segmentation = scripted_segmenter
         inner.fail = True
         assert segmenter.process(self.frame, 0) is None
+
+
+class TestSegmentationDegradedFlag:
+    frame = np.zeros((32, 32, 3), np.uint8)
+
+    def test_age_alone_never_makes_it_degraded(self, scripted_segmenter):
+        segmenter, inner, clock, _segmentation = scripted_segmenter
+        segmenter.process(self.frame, 0)
+        inner.fail = True
+        assert segmenter.process(self.frame, 1) is not None  # reused, still fresh
+        clock["t"] += 60.0  # nobody calls process any more
+        assert not segmenter.degraded
+
+    def test_reset_clears_it_when_the_segmenter_goes_idle(self, scripted_segmenter):
+        segmenter, inner, _clock, segmentation = scripted_segmenter
+        segmenter.process(self.frame, 0)
+        inner.fail = True
+        for i in range(segmentation.STALE_MASK_MAX_FAILURES + 1):
+            segmenter.process(self.frame, i)
+        assert segmenter.degraded
+        segmenter.reset()
+        assert not segmenter.degraded and segmenter.consecutive_failures == 0
+
+    def test_background_off_clears_a_degraded_segmenter(self):
+        segmenter = FakeSegmenter()
+        segmenter.reset = lambda: setattr(segmenter, "degraded", False)  # type: ignore[attr-defined]
+        segmenter.degraded = True
+        pipeline = StudioPipeline(
+            make_settings(background="off"),
+            StudioState.from_settings(make_settings()),
+            FakePerception(),
+            segmenter,
+        )
+        pipeline.process(scene())
+        assert not segmenter.degraded
+
+
+# --------------------------------------------------------------------------- #
+# S1.g  a failing sink does not end the session
+# --------------------------------------------------------------------------- #
+class FlakySink(MemorySink):
+    def __init__(self, fails) -> None:
+        super().__init__(keep=400)
+        self.calls = 0
+        self._fails = fails
+
+    def send(self, frame_bgr):
+        self.calls += 1
+        if self._fails(self.calls):
+            raise RuntimeError("write failed")
+        super().send(frame_bgr)
+
+
+class TestSinkErrors:
+    def test_one_send_error_does_not_stop_the_session(self):
+        sink = FlakySink(lambda call: call == 3)
+        session = make_session(sink=sink)
+        report = session.run(max_frames=10)
+        assert report.frames >= 9 and report.sink_errors == 1
+        assert report.to_dict()["sink_errors"] == 1
+
+    def test_persistent_send_errors_report_and_clear(self):
+        failing = range(3, 3 + DEGRADED_AFTER_FAILURES + 2)
+        sink = FlakySink(lambda call: call in failing)
+        seen = []
+        session = make_session(sink=sink)
+        orig = sink.send
+
+        def send(frame):
+            seen.append({i.code for i in session.state.health_snapshot()})
+            orig(frame)
+
+        sink.send = send  # type: ignore[method-assign]
+        session.run(max_frames=DEGRADED_AFTER_FAILURES + 12)
+        assert any("vcam_send_failing" in codes for codes in seen)
+        assert "vcam_send_failing" not in health_codes(session)
+
+    def test_send_errors_are_logged_with_rate_limiting(self, session_log):
+        session = make_session(sink=FlakySink(lambda call: True))
+        session.run(max_frames=60)
+        warnings = [
+            r
+            for r in session_log.records
+            if r.levelno >= logging.WARNING and "virtual camera" in r.getMessage()
+        ]
+        assert 1 <= len(warnings) <= 3
 
 
 # --------------------------------------------------------------------------- #

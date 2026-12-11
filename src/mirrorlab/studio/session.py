@@ -61,6 +61,8 @@ REOPEN_JOIN_TIMEOUT = 2.0
 ERROR_LOG_INTERVAL = 5.0
 #: Consecutive pipeline failures after which the session reports itself degraded.
 DEGRADED_AFTER_FAILURES = 30
+#: Consecutive failed sends after which the session reports the virtual camera as failing.
+SINK_FAILING_AFTER = 30
 
 
 def _release(source: Any) -> None:
@@ -210,6 +212,8 @@ class SessionReport:
     fail_closed_frames: int = 0
     #: Frames whose pipeline raised; the previous output or the cover was sent instead.
     pipeline_errors: int = 0
+    #: Frames the output device refused; the session kept running.
+    sink_errors: int = 0
     device: str = ""
     latency: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
@@ -232,6 +236,7 @@ class SessionReport:
             "camera_stalls": self.stalls,
             "fail_closed_frames": self.fail_closed_frames,
             "pipeline_errors": self.pipeline_errors,
+            "sink_errors": self.sink_errors,
             "device": self.device,
             "latency_ms": self.latency,
         }
@@ -382,6 +387,7 @@ class StudioSession:
             next_reopen = 0.0
             was_stalled = False
             consecutive_errors = 0
+            consecutive_send_errors = 0
             segmentation_degraded = False
             frames_in_second, second_start = 0, started
             finite = self.synthetic or isinstance(self.source_spec, (str, Path))
@@ -429,7 +435,7 @@ class StudioSession:
                         self._errors.warning(
                             "pipeline", "frame pipeline failed (%s: %s)", type(exc).__name__, exc
                         )
-                        last_output = self._failure_output(last_output)
+                        last_output = self._failure_output(last_output, consecutive_errors)
                         if consecutive_errors == DEGRADED_AFTER_FAILURES:
                             self.state.report_issue(
                                 HealthIssue(
@@ -479,7 +485,31 @@ class StudioSession:
 
                 if last_output is not None:
                     t_send = time.perf_counter()
-                    self.sink.send(last_output)
+                    try:
+                        self.sink.send(last_output)
+                    except Exception as exc:  # a failed write is one lost frame, not the session
+                        report.sink_errors += 1
+                        consecutive_send_errors += 1
+                        self._errors.warning(
+                            "send",
+                            "virtual camera write failed (%s: %s)",
+                            type(exc).__name__,
+                            exc,
+                        )
+                        if consecutive_send_errors == SINK_FAILING_AFTER:
+                            self.state.report_issue(
+                                HealthIssue(
+                                    "vcam_send_failing",
+                                    "error",
+                                    f"The last {consecutive_send_errors} frames could not be written to "
+                                    f"the virtual camera ({type(exc).__name__}: {exc}).",
+                                    "Check that the virtual camera is still available, or restart MirrorLab.",
+                                )
+                            )
+                    else:
+                        if consecutive_send_errors >= SINK_FAILING_AFTER:
+                            self.state.clear_issue("vcam_send_failing")
+                        consecutive_send_errors = 0
                     self.stats.record("send", (time.perf_counter() - t_send) * 1000.0)
                     report.frames += 1
                     frames_in_second += 1
@@ -538,15 +568,21 @@ class StudioSession:
             self._errors.warning("cover", "drawing the cover failed (%s); sending black", exc)
             return np.zeros((self.settings.height, self.settings.width, 3), dtype=np.uint8)
 
-    def _failure_output(self, last_output: Optional[np.ndarray]) -> np.ndarray:
+    def _failure_output(self, last_output: Optional[np.ndarray], consecutive_errors: int = 1) -> np.ndarray:
         """What to send for a frame whose pipeline raised.
 
-        The last good output is reused only when nothing is supposed to be hidden.
-        With privacy or a background effect on, the cover is sent: the raw frame
-        is never an option, and a still could predate the effect being switched on.
+        The last good output is reused only when nothing is supposed to be hidden
+        and the outage is short. With privacy or a background effect on, or after
+        :data:`DEGRADED_AFTER_FAILURES` failures in a row, the cover is sent: the
+        raw frame is never an option, and a still must not freeze the call forever.
         """
         snapshot = self.state.snapshot()
-        if last_output is None or snapshot["privacy"] or snapshot["background"] != "off":
+        if (
+            last_output is None
+            or consecutive_errors >= DEGRADED_AFTER_FAILURES
+            or snapshot["privacy"]
+            or snapshot["background"] != "off"
+        ):
             return self._cover()
         return last_output
 
