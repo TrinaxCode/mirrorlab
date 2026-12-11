@@ -1082,3 +1082,232 @@ class TestWindowCloseNeverHangs:
         assert stopped.wait(2.0)
         assert events.index("after") < events.index("tray-stop-start")
         assert events.index("after") < events.index("hotkeys-stop-start")
+
+
+# --------------------------------------------------------------------------- #
+# UI helpers: cover text, image thumbnail, gesture feedback chip, clear_image
+# --------------------------------------------------------------------------- #
+class TestCoverTextHelpers:
+    def test_truncate_cover_input_preserves_trailing_space_and_clamps(self):
+        from mirrorlab.desktop.ui_helpers import truncate_cover_input
+        from mirrorlab.studio.settings import MAX_COVER_TEXT
+
+        assert truncate_cover_input("Hello ") == "Hello "
+        assert truncate_cover_input("Line1\nLine2\t\x00!") == "Line1 Line2 !"
+        assert len(truncate_cover_input("a" * (MAX_COVER_TEXT + 25))) == MAX_COVER_TEXT
+
+    def test_normalize_cover_text_collapses_whitespace_and_keeps_case_and_unicode(self):
+        from mirrorlab.desktop.ui_helpers import normalize_cover_text
+
+        assert normalize_cover_text("  En   reunión — vuelvo  pronto  ") == "En reunión — vuelvo pronto"
+        assert normalize_cover_text("   ") == ""
+        assert len(normalize_cover_text("é" * 120)) == 80
+
+    def test_resolve_cover_text_pref_stores_empty_for_default_or_blank(self):
+        from mirrorlab.desktop.ui_helpers import resolve_cover_text_pref
+
+        assert resolve_cover_text_pref("", "Be right back") == ("", "Be right back")
+        assert resolve_cover_text_pref("   ", "Vuelvo enseguida") == ("", "Vuelvo enseguida")
+        assert resolve_cover_text_pref("  Be   right back ", "Be right back") == ("", "Be right back")
+        assert resolve_cover_text_pref("Back at 3:00 PM", "Be right back") == (
+            "Back at 3:00 PM",
+            "Back at 3:00 PM",
+        )
+
+    def test_format_cover_counter(self):
+        from mirrorlab.desktop.ui_helpers import format_cover_counter
+
+        assert format_cover_counter("") == "0/80"
+        assert format_cover_counter("Be right back") == "13/80"
+        assert format_cover_counter("x" * 80) == "80/80"
+
+
+class TestBackgroundThumbnailHelpers:
+    def test_format_image_name_short_and_long(self):
+        from mirrorlab.desktop.ui_helpers import format_image_name
+
+        assert format_image_name("") == ""
+        assert format_image_name("/tmp/office.png") == "office.png"
+        long_name = format_image_name("/tmp/my_very_long_home_office_background_photo.jpeg", max_chars=24)
+        assert len(long_name) <= 24
+        assert long_name.endswith(".jpeg")
+        assert "…" in long_name
+
+    def test_load_thumbnail_ppm_handles_missing_and_valid_images(self, tmp_path):
+        import cv2
+        import numpy as np
+
+        from mirrorlab.desktop.ui_helpers import THUMBNAIL_SIZE, load_thumbnail_ppm
+
+        assert load_thumbnail_ppm("") is None
+        assert load_thumbnail_ppm(tmp_path / "does_not_exist.png") is None
+        bad = tmp_path / "corrupt.png"
+        bad.write_bytes(b"not an image")
+        assert load_thumbnail_ppm(bad) is None
+
+        # Solid BGR colour (10, 20, 30) -> RGB (30, 20, 10)
+        wide = tmp_path / "wide.png"
+        cv2.imwrite(str(wide), np.full((200, 600, 3), (10, 20, 30), dtype=np.uint8))
+        result = load_thumbnail_ppm(wide)
+        assert result is not None
+        ppm, w, h = result
+        assert (w, h) == THUMBNAIL_SIZE
+        header = f"P6 {w} {h} 255\n".encode("ascii")
+        assert ppm.startswith(header)
+        payload = ppm[len(header) :]
+        assert len(payload) == w * h * 3
+        assert payload[:3] == bytes((30, 20, 10))
+
+        # Portrait image also produces exact 16:9 thumbnail via center-crop
+        tall = tmp_path / "tall.png"
+        cv2.imwrite(str(tall), np.full((600, 200, 3), (40, 50, 60), dtype=np.uint8))
+        tall_result = load_thumbnail_ppm(tall)
+        assert tall_result is not None
+        assert tall_result[1:] == THUMBNAIL_SIZE
+
+
+class TestGestureChipHelper:
+    def test_chip_hidden_when_offline_or_no_gesture(self):
+        from mirrorlab.desktop.ui_helpers import build_gesture_chip
+
+        assert (
+            build_gesture_chip({"gesture": "open_palm", "gesture_progress": 0.5}, live=False).visible is False
+        )
+        assert build_gesture_chip({}, live=True).visible is False
+        assert build_gesture_chip({"gesture": "", "gesture_progress": 0.5}, live=True).visible is False
+        assert build_gesture_chip({"gesture": "none", "gesture_progress": 0.2}, live=True).visible is False
+
+    def test_chip_visible_and_localized_with_clamped_progress(self):
+        from mirrorlab.desktop.ui_helpers import build_gesture_chip
+
+        en = build_gesture_chip({"gesture": "open_palm", "gesture_progress": 0.65}, live=True, lang="en")
+        assert en.visible is True
+        assert "Hand:" in en.text and "Open palm" in en.text
+        assert en.progress == pytest.approx(0.65)
+
+        es = build_gesture_chip({"gesture": "open_palm", "gesture_progress": 1.4}, live=True, lang="es")
+        assert es.visible is True
+        assert "Mano:" in es.text and "Palma abierta" in es.text
+        assert es.progress == pytest.approx(1.0)
+
+        neg = build_gesture_chip({"gesture": "peace", "gesture_progress": -0.5}, live=True, lang="en")
+        assert neg.visible is True and neg.progress == pytest.approx(0.0)
+
+
+class TestWindowCoverTextAndImageActions:
+    def _make_cover_stub(self, *, running: bool = True, lang: str = "en"):
+        from mirrorlab.desktop.prefs import DesktopPrefs
+        from mirrorlab.desktop.strings import translate
+        from mirrorlab.desktop.window import MirrorLabWindow
+        from mirrorlab.studio.state import ActionResult
+
+        applied = []
+        saved = []
+        scheduled = []
+        cancelled = []
+        counter_cfg = []
+        preview_cfg = []
+        tk_error = type("TclError", (Exception,), {})
+
+        def fake_after(ms, fn):
+            job = f"job-{len(scheduled) + 1}"
+            scheduled.append((ms, fn, job))
+            return job
+
+        stub = SimpleNamespace(
+            prefs=DesktopPrefs(),
+            lang=lang,
+            _tk=SimpleNamespace(TclError=tk_error),
+            _closing=False,
+            _destroyed=False,
+            _cover_text_job=None,
+            _updating_cover_text=False,
+            _last_applied_cover_text=None,
+            cover_text_var=_Var(translate(lang, "privacy.away")),
+            cover_text_counter=SimpleNamespace(configure=lambda **kw: counter_cfg.append(kw)),
+            cover_preview_label=SimpleNamespace(configure=lambda **kw: preview_cfg.append(kw)),
+            root=SimpleNamespace(after=fake_after, after_cancel=lambda j: cancelled.append(j)),
+            runner=SimpleNamespace(
+                running=running,
+                apply=lambda action: (applied.append(action), ActionResult(True, "ok"))[1],
+            ),
+            t=lambda key, **values: translate(lang, key, **values),
+            _save_prefs=lambda: saved.append(stub.prefs.cover_text),
+            applied=applied,
+            saved=saved,
+            scheduled=scheduled,
+            cancelled=cancelled,
+            counter_cfg=counter_cfg,
+            preview_cfg=preview_cfg,
+        )
+        for name in (
+            "_cancel_cover_text_job",
+            "_update_cover_text_ui",
+            "_schedule_cover_text_commit",
+            "_commit_cover_text",
+            "_on_cover_text_write",
+            "reset_cover_text",
+        ):
+            setattr(stub, name, getattr(MirrorLabWindow, name).__get__(stub, type(stub)))
+        return stub
+
+    def test_typing_truncates_at_80_and_debounces(self):
+        stub = self._make_cover_stub(running=True)
+        stub.cover_text_var.set("A" * 95)
+        stub._on_cover_text_write()
+        assert len(stub.cover_text_var.get()) == 80
+        assert stub.counter_cfg[-1]["text"] == "80/80"
+        assert len(stub.scheduled) == 1
+        first_job = stub.scheduled[0][2]
+
+        stub.cover_text_var.set("Back in 2 min")
+        stub._on_cover_text_write()
+        assert first_job in stub.cancelled
+        assert len(stub.scheduled) == 2
+        # Execute the debounced callback
+        stub.scheduled[-1][1]()
+        assert stub.prefs.cover_text == "Back in 2 min"
+        assert stub.applied == ["text:Back in 2 min"]
+
+    def test_commit_and_reset_persist_empty_for_default_and_apply_live(self):
+        stub = self._make_cover_stub(running=True, lang="es")
+        stub.cover_text_var.set("En llamada")
+        stub._commit_cover_text(sync_entry=True)
+        assert stub.prefs.cover_text == "En llamada"
+        assert stub.applied == ["text:En llamada"]
+
+        stub.reset_cover_text()
+        assert stub.prefs.cover_text == ""
+        assert stub.cover_text_var.get() == "Vuelvo enseguida"
+        assert stub.applied[-1] == "text:Vuelvo enseguida"
+
+    def test_commit_when_camera_off_persists_without_applying(self):
+        stub = self._make_cover_stub(running=False, lang="en")
+        stub.cover_text_var.set("Stepped away")
+        stub._commit_cover_text(sync_entry=True)
+        assert stub.prefs.cover_text == "Stepped away"
+        assert stub.applied == []
+
+    def test_clear_image_resets_to_blur_and_restarts(self, tmp_path):
+        from mirrorlab.desktop.window import MirrorLabWindow
+
+        stub = _window_stub(tmp_path, {})
+        stub.prefs.background_image = str(tmp_path / "bg.jpg")
+        stub.prefs.background = "replace"
+        stub.bg_var.set("replace")
+        saved = []
+        updated = []
+        stub._save_prefs = lambda: saved.append(True)
+        stub._update_image_label = lambda: updated.append(True)
+
+        MirrorLabWindow.clear_image(stub)
+        assert stub.prefs.background_image == ""
+        assert stub.prefs.background == "blur"
+        assert stub.bg_var.get() == "blur"
+        assert updated == [True]
+        assert saved == [True]
+        assert stub.restarts == [True]
+
+        # Calling clear_image when already empty is a no-op
+        MirrorLabWindow.clear_image(stub)
+        assert len(stub.restarts) == 1
