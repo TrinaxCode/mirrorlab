@@ -1330,3 +1330,27 @@ class TestPreviewFallback:
         from mirrorlab.desktop.ui_helpers import should_fall_back_to_preview
 
         assert should_fall_back_to_preview(kind, choice, already) is expected
+
+
+class TestDrawnControlHelpers:
+    def test_every_background_mode_has_a_distinct_tile_palette(self):
+        from mirrorlab.desktop.ui_helpers import tile_palette
+
+        backgrounds = {tile_palette(m).background for m in ("off", "blur", "replace", "green", "black")}
+        assert len(backgrounds) == 5
+        assert tile_palette("green").background == "#00b140"
+        assert tile_palette("black").background == "#000000"
+        assert tile_palette("unknown") == tile_palette("off")
+
+    def test_switch_knob_sits_at_the_right_when_on_and_left_when_off(self):
+        from mirrorlab.desktop.ui_helpers import switch_geometry
+
+        assert switch_geometry(True, 44, 24) == 32.0
+        assert switch_geometry(False, 44, 24) == 12.0
+
+    def test_new_enhancement_descriptions_exist_in_both_languages(self):
+        from mirrorlab.desktop.strings import STRINGS
+
+        for lang in ("en", "es"):
+            for key in ("enhance.frame.desc", "enhance.light.desc", "enhance.gestures.desc"):
+                assert STRINGS[lang][key]

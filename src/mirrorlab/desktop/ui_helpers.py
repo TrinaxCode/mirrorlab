@@ -19,14 +19,20 @@ from .strings import translate
 __all__ = [
     "COVER_TEXT_DEBOUNCE_MS",
     "GESTURE_BAR_WIDTH",
+    "SWITCH_SIZE",
     "THUMBNAIL_SIZE",
+    "TILE_SIZE",
     "GestureChipState",
+    "TilePalette",
     "build_gesture_chip",
     "format_cover_counter",
     "format_image_name",
     "load_thumbnail_ppm",
     "normalize_cover_text",
     "resolve_cover_text_pref",
+    "should_fall_back_to_preview",
+    "switch_geometry",
+    "tile_palette",
     "truncate_cover_input",
 ]
 
@@ -38,6 +44,10 @@ THUMBNAIL_SIZE: Tuple[int, int] = (96, 54)
 
 #: Width in pixels of the hand-hold progress bar in the status bar chip.
 GESTURE_BAR_WIDTH = 64
+
+#: Size in pixels of a background tile preview and of the pill switch.
+TILE_SIZE: Tuple[int, int] = (58, 40)
+SWITCH_SIZE: Tuple[int, int] = (44, 24)
 
 
 # --------------------------------------------------------------------------- #
@@ -183,3 +193,34 @@ def should_fall_back_to_preview(error_kind: str, output_choice: str, already_fel
     so the window retries once without the virtual camera and says why.
     """
     return error_kind == "output" and output_choice != "none" and not already_fell_back
+
+
+# --------------------------------------------------------------------------- #
+# Drawn controls: background tiles and pill switches
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class TilePalette:
+    """Colours used to draw the mini preview of one background mode."""
+
+    background: str
+    figure: str
+
+
+_TILE_PALETTES = {
+    "off": TilePalette(background="#2b3238", figure="#68737c"),
+    "blur": TilePalette(background="#34404a", figure="#9aa5ad"),
+    "replace": TilePalette(background="#222a30", figure="#4d5a64"),
+    "green": TilePalette(background="#00b140", figure="#00802d"),
+    "black": TilePalette(background="#000000", figure="#2a2f33"),
+}
+
+
+def tile_palette(mode: str) -> TilePalette:
+    """Colours for a background mode's tile; unknown modes look like ``off``."""
+    return _TILE_PALETTES.get(mode, _TILE_PALETTES["off"])
+
+
+def switch_geometry(on: bool, width: int = SWITCH_SIZE[0], height: int = SWITCH_SIZE[1]) -> float:
+    """Horizontal centre of a pill switch's knob: right end when on, left end when off."""
+    radius = height / 2
+    return float(width - radius) if on else float(radius)
