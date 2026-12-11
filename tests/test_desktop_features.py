@@ -7,6 +7,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -769,3 +771,314 @@ class TestDesktopExtrasMetadata:
         assert "pystray" in text
         assert "pynput" in text
         assert "LGPL-3.0" in text
+
+
+# --------------------------------------------------------------------------- #
+# Review fixes: optional-extra failures, listener readiness, close, presets
+# --------------------------------------------------------------------------- #
+def _raise_for_modules(monkeypatch, prefixes, error):
+    """Make ``import <prefix>...`` raise ``error`` through ``builtins.__import__``."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name.split(".")[0] in prefixes:
+            raise error
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+
+
+def _make_tray(**overrides):
+    from mirrorlab.desktop.tray import TrayController
+
+    options = {
+        "dispatch": lambda fn: fn(),
+        "on_toggle_window": lambda: None,
+        "on_toggle_camera": lambda: None,
+        "on_toggle_privacy": lambda: None,
+        "on_select_preset": lambda _p: None,
+        "on_quit": lambda: None,
+        "presets_provider": lambda: [],
+        "labels_provider": lambda: {},
+        "system": "Linux",
+        "env": {},
+    }
+    options.update(overrides)
+    return TrayController(**options)
+
+
+def _make_hotkeys(**overrides):
+    from mirrorlab.desktop.hotkeys import HotkeyManager
+
+    options = {
+        "bindings": {"privacy": "Ctrl+Alt+P"},
+        "on_action": lambda _a: None,
+        "dispatch": lambda fn: fn(),
+        "system": "Linux",
+        "env": {},
+    }
+    options.update(overrides)
+    return HotkeyManager(**options)
+
+
+class TestOptionalExtraFailures:
+    def test_pynput_display_error_reports_failed_not_crash(self, monkeypatch):
+        _raise_for_modules(monkeypatch, {"pynput"}, RuntimeError("no X display"))
+        manager = _make_hotkeys()
+        assert manager.start() is False
+        assert manager.active is False
+        assert manager.state == "failed"
+        assert "no X display" in manager.detail
+
+    def test_pynput_import_error_still_reports_missing(self, monkeypatch):
+        _raise_for_modules(monkeypatch, {"pynput"}, ImportError("nope"))
+        manager = _make_hotkeys()
+        assert manager.start() is False
+        assert manager.state == "missing"
+
+    def test_pystray_display_error_reports_failed_not_crash(self, monkeypatch):
+        _raise_for_modules(monkeypatch, {"pystray"}, RuntimeError("no X display"))
+        tray = _make_tray()
+        assert tray.start() is False
+        assert tray.active is False
+        assert tray.state == "failed"
+        assert "no X display" in tray.detail
+
+    def test_pystray_import_error_still_reports_missing(self, monkeypatch):
+        _raise_for_modules(monkeypatch, {"pystray"}, ImportError("nope"))
+        tray = _make_tray()
+        assert tray.start() is False
+        assert tray.state == "missing"
+
+    def test_injected_importer_errors_are_classified_too(self):
+        def boom(_name):
+            raise RuntimeError("Xlib.error.DisplayNameError")
+
+        manager = _make_hotkeys(importer=boom)
+        assert manager.start() is False
+        assert manager.state == "failed"
+        tray = _make_tray(importer=boom)
+        assert tray.start() is False
+        assert tray.state == "failed"
+
+
+class TestHotkeyListenerReadiness:
+    @staticmethod
+    def _keyboard(listener_cls):
+        return SimpleNamespace(GlobalHotKeys=listener_cls)
+
+    def test_listener_that_never_runs_reports_failed_with_permission_hint(self):
+        stops = []
+
+        class DeadListener:
+            running = False
+
+            def __init__(self, mapping):
+                self.mapping = mapping
+
+            def start(self):
+                pass
+
+            def wait(self):
+                pass
+
+            def is_alive(self):
+                return False
+
+            def stop(self):
+                stops.append(True)
+
+        manager = _make_hotkeys(system="Darwin", importer=lambda _n: self._keyboard(DeadListener))
+        assert manager.start() is False
+        assert manager.active is False
+        assert manager.state == "failed"
+        assert "Accessibility" in manager.detail
+        assert "Privacy & Security" in manager.detail
+        assert manager._listener is None
+        assert stops == [True]
+
+    def test_listener_that_never_becomes_ready_times_out_as_failed(self, monkeypatch):
+        import mirrorlab.desktop.hotkeys as hotkeys_mod
+
+        monkeypatch.setattr(hotkeys_mod, "LISTENER_READY_TIMEOUT", 0.05)
+        release = threading.Event()
+
+        class HangingListener:
+            running = True
+
+            def __init__(self, mapping):
+                pass
+
+            def start(self):
+                pass
+
+            def wait(self):
+                release.wait(5.0)
+
+            def is_alive(self):
+                return True
+
+            def stop(self):
+                release.set()
+
+        manager = _make_hotkeys(system="Linux", importer=lambda _n: self._keyboard(HangingListener))
+        started = time.monotonic()
+        assert manager.start() is False
+        assert time.monotonic() - started < 2.0
+        assert manager.state == "failed"
+        release.set()
+
+    def test_running_listener_is_active(self):
+        class GoodListener:
+            running = True
+
+            def __init__(self, mapping):
+                pass
+
+            def start(self):
+                pass
+
+            def wait(self):
+                pass
+
+            def is_alive(self):
+                return True
+
+            def stop(self):
+                pass
+
+        manager = _make_hotkeys(system="Darwin", importer=lambda _n: self._keyboard(GoodListener))
+        assert manager.start() is True
+        assert manager.state == "active"
+        manager.stop()
+
+
+class _Var:
+    def __init__(self, value=None):
+        self._value = value
+
+    def get(self):
+        return self._value
+
+    def set(self, value):
+        self._value = value
+
+
+def _window_stub(tmp_path, profiles):
+    from mirrorlab.desktop.prefs import DesktopPrefs
+
+    settings = tmp_path / "studio.json"
+    settings.write_text(json.dumps({"profiles": profiles}), encoding="utf-8")
+    toasts = []
+    stub = SimpleNamespace(
+        prefs=DesktopPrefs(),
+        _settings_path=settings,
+        _preset_keys=[],
+        preset_var=_Var(),
+        bg_var=_Var("blur"),
+        frame_var=_Var(False),
+        light_var=_Var(False),
+        gesture_var=_Var(True),
+        toasts=toasts,
+        restarts=[],
+    )
+    stub._preset_label = lambda key: key
+    stub.t = lambda key, **values: key
+    stub.show_toast = lambda message, seconds=4.0: toasts.append(message)
+    stub._update_image_label = lambda: None
+    stub._save_prefs = lambda: None
+    stub.restart_if_running = lambda: stub.restarts.append(True)
+    return stub
+
+
+class TestPresetBackgroundImage:
+    def test_preset_without_image_clears_previous_image(self, tmp_path):
+        from mirrorlab.desktop.window import MirrorLabWindow
+
+        image = tmp_path / "bg.png"
+        image.write_bytes(b"x")
+        stub = _window_stub(
+            tmp_path,
+            {
+                "with_image": {"background": "replace", "background_image": str(image)},
+                "plain": {"background": "blur"},
+            },
+        )
+        MirrorLabWindow.select_preset(stub, "with_image")
+        assert stub.prefs.background_image == str(image)
+        assert stub.bg_var.get() == "replace"
+
+        MirrorLabWindow.select_preset(stub, "plain")
+        assert stub.prefs.background_image == ""
+        assert stub.bg_var.get() == "blur"
+        assert MirrorLabWindow.build_settings(stub).background_image == ""
+
+    def test_manual_image_overrides_preset_until_next_preset_clears_it(self, tmp_path):
+        from mirrorlab.desktop.window import MirrorLabWindow
+
+        manual = tmp_path / "manual.png"
+        manual.write_bytes(b"x")
+        stub = _window_stub(tmp_path, {"plain": {"background": "blur"}})
+        stub.prefs.preset = "plain"
+        stub.prefs.background_image = str(manual)
+        stub.bg_var.set("replace")
+        assert MirrorLabWindow.build_settings(stub).background_image == str(manual)
+
+        MirrorLabWindow.select_preset(stub, "plain")
+        assert stub.prefs.background_image == ""
+        assert MirrorLabWindow.build_settings(stub).background_image == ""
+
+
+class TestWindowCloseNeverHangs:
+    def test_close_arms_watchdog_before_slow_tray_and_hotkey_stop(self, monkeypatch):
+        import mirrorlab.desktop.window as window_mod
+
+        events = []
+        release = threading.Event()
+        stopped = threading.Event()
+
+        def slow_stop(name):
+            def stop():
+                events.append(f"{name}-stop-start")
+                release.wait(5.0)
+                stopped.set()
+
+            return stop
+
+        monkeypatch.setattr(window_mod, "_shutdown_async", lambda *_a, **_k: events.append("shutdown"))
+        tk_error = type("TclError", (Exception,), {})
+        root = SimpleNamespace(
+            after=lambda ms, fn=None: events.append("after") or "job",
+            after_cancel=lambda _job: None,
+            withdraw=lambda: events.append("withdraw"),
+        )
+        stub = SimpleNamespace(
+            _closing=False,
+            _wanted=True,
+            _restart_pending=True,
+            _preview_job=None,
+            _status_job=None,
+            _toast_job=None,
+            _tk=SimpleNamespace(TclError=tk_error),
+            root=root,
+            runner=SimpleNamespace(),
+            _tray=SimpleNamespace(stop=slow_stop("tray")),
+            _hotkeys=SimpleNamespace(stop=slow_stop("hotkeys")),
+            _save_prefs=lambda: None,
+            _dispatch=lambda fn: None,
+            _finalize_destroy=lambda: None,
+        )
+        stub._stop_service = window_mod.MirrorLabWindow._stop_service
+        started = time.monotonic()
+        window_mod.MirrorLabWindow.close(stub)
+        assert time.monotonic() - started < 1.0
+        assert "after" in events  # destroy watchdog armed
+        assert "shutdown" in events
+        # Slow stops run off the calling thread, after the watchdog exists.
+        assert events.index("after") < events.index("shutdown")
+        release.set()
+        assert stopped.wait(2.0)
+        assert events.index("after") < events.index("tray-stop-start")
+        assert events.index("after") < events.index("hotkeys-stop-start")

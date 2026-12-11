@@ -9,10 +9,11 @@ state to the About dialog.
 
 from __future__ import annotations
 
-import importlib
 import os
 import platform
 import re
+import threading
+import time
 from functools import partial
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
@@ -28,6 +29,24 @@ __all__ = [
 ]
 
 log = get_logger("desktop.hotkeys")
+
+#: Seconds to wait for the ``pynput`` listener thread to report it is running.
+LISTENER_READY_TIMEOUT = 1.5
+
+_MACOS_PERMISSION_HINT = (
+    "Global hotkeys need permission: grant MirrorLab access in "
+    "System Settings > Privacy & Security > Accessibility, then restart the app."
+)
+
+
+def import_optional(name: str) -> Any:
+    """Import an optional-extra module (``pystray``/``pynput``) and return the leaf module.
+
+    Goes through ``builtins.__import__`` so every import failure surfaces as a
+    plain exception the caller can classify.
+    """
+    return __import__(name, fromlist=["_"])
+
 
 _MODIFIER_ALIASES: Dict[str, str] = {
     "ctrl": "<ctrl>",
@@ -163,7 +182,7 @@ class HotkeyManager:
         self._dispatch = dispatch
         self._system = system or platform.system()
         self._env = env
-        self._importer = importer or importlib.import_module
+        self._importer = importer or import_optional
         self._listener: Any = None
         self._logged_once = False
         self.active = False
@@ -202,18 +221,27 @@ class HotkeyManager:
                 'Global hotkeys unavailable: install optional extra pip install "mirrorlab[desktop-extras]".'
             )
             return False
+        except Exception as exc:  # e.g. Xlib/display errors on Linux
+            self._fail(f"{type(exc).__name__}: {exc}", exc)
+            return False
 
         callbacks: Dict[str, Callable[[], None]] = {}
         for combo, action in combos.items():
             callbacks[combo] = self._make_callback(action)
 
+        listener: Any = None
         try:
             listener = keyboard.GlobalHotKeys(callbacks)
             listener.start()
         except Exception as exc:
-            self.state = "failed"
-            self.detail = str(exc)
-            self._log_disable("Global hotkeys disabled (%s: %s).", type(exc).__name__, exc)
+            self._fail(str(exc) or type(exc).__name__, exc)
+            self._discard(listener)
+            return False
+
+        problem = self._check_listener(listener)
+        if problem:
+            self._fail(problem)
+            self._discard(listener)
             return False
 
         self._listener = listener
@@ -224,6 +252,62 @@ class HotkeyManager:
         )
         self.active_bindings = dict(combos)
         return True
+
+    def _fail(self, detail: str, exc: Optional[BaseException] = None) -> None:
+        self.state = "failed"
+        self.detail = detail
+        if exc is not None:
+            self._log_disable("Global hotkeys disabled (%s: %s).", type(exc).__name__, exc)
+        else:
+            self._log_disable("Global hotkeys disabled (%s).", detail)
+
+    @staticmethod
+    def _discard(listener: Any) -> None:
+        if listener is None:
+            return
+        try:
+            listener.stop()
+        except Exception as exc:  # pragma: no cover - platform teardown quirk
+            log.debug("hotkey listener stop failed: %s", exc)
+
+    def _check_listener(self, listener: Any) -> str:
+        """Wait briefly for the listener thread; return a problem description or ``""``."""
+        waiter = getattr(listener, "wait", None)
+        if callable(waiter):
+            done = threading.Event()
+
+            def wait_ready() -> None:
+                try:
+                    waiter()
+                except Exception as exc:  # pragma: no cover - backend quirk
+                    log.debug("hotkey listener wait failed: %s", exc)
+                finally:
+                    done.set()
+
+            threading.Thread(target=wait_ready, name="mirrorlab-hotkey-wait", daemon=True).start()
+            ready = done.wait(LISTENER_READY_TIMEOUT)
+        else:
+            ready = True
+        if not ready:
+            return self._not_running_message("the keyboard listener did not start in time")
+
+        # Give a listener thread that dies right after becoming ready a moment to do so.
+        time.sleep(0.05)
+        if not self._listener_ok(listener):
+            return self._not_running_message("the keyboard listener stopped immediately")
+        return ""
+
+    @staticmethod
+    def _listener_ok(listener: Any) -> bool:
+        running = getattr(listener, "running", True)
+        is_alive = getattr(listener, "is_alive", None)
+        alive = bool(is_alive()) if callable(is_alive) else True
+        return bool(running) and alive
+
+    def _not_running_message(self, reason: str) -> str:
+        if self._system == "Darwin":
+            return f"{_MACOS_PERMISSION_HINT} ({reason})"
+        return reason[:1].upper() + reason[1:]
 
     def _make_callback(self, action: str) -> Callable[[], None]:
         run_action = partial(self._on_action, action)

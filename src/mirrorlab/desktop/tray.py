@@ -9,7 +9,6 @@ cooperates with Tk's run loop.
 
 from __future__ import annotations
 
-import importlib
 import platform
 import threading
 from functools import partial
@@ -17,7 +16,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, Sequence, Tuple
 
 from ..utils.logging import get_logger
-from .hotkeys import is_wayland
+from .hotkeys import import_optional, is_wayland
 
 __all__ = ["TrayController"]
 
@@ -64,7 +63,7 @@ class TrayController:
         self._icon_path = icon_path
         self._system = system or platform.system()
         self._env = env
-        self._importer = importer or importlib.import_module
+        self._importer = importer or import_optional
         self._pystray: Any = None
         self._icon: Any = None
         self._thread: Optional[threading.Thread] = None
@@ -135,6 +134,11 @@ class TrayController:
             self._log_disable(
                 'System tray unavailable: install optional extra pip install "mirrorlab[desktop-extras]".'
             )
+            return False
+        except Exception as exc:  # e.g. Xlib/display errors on Linux
+            self.state = "failed"
+            self.detail = f"{type(exc).__name__}: {exc}"
+            self._log_disable("System tray disabled (%s: %s).", type(exc).__name__, exc)
             return False
 
         try:

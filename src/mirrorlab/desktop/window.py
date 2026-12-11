@@ -914,8 +914,9 @@ class MirrorLabWindow:
             controls, error = resolve_preset_controls(preset_key, settings_path=self._settings_path)
             if error:
                 self.show_toast(self.t("settings.invalid", error=error), seconds=6.0)
-            if controls.get("background_image"):
-                self.prefs.background_image = str(controls["background_image"])
+            # A preset is authoritative: an empty image clears a previously chosen one.
+            # A manual pick made afterwards is an explicit override until the next preset.
+            self.prefs.background_image = str(controls.get("background_image") or "")
             bg = str(controls.get("background", "blur"))
             if bg == "replace" and not self.prefs.background_image:
                 bg = "blur"
@@ -1308,6 +1309,12 @@ class MirrorLabWindow:
         with contextlib.suppress(self._tk.TclError):
             self.root.destroy()
 
+    @staticmethod
+    def _stop_service(service: Any) -> None:
+        """Stop a hotkey/tray service (runs on its own daemon thread)."""
+        with contextlib.suppress(Exception):
+            service.stop()
+
     def close(self, timeout: float = 4.0) -> None:
         """Close the app immediately without blocking the UI thread on session teardown."""
         if self._closing:
@@ -1321,11 +1328,16 @@ class MirrorLabWindow:
                 with contextlib.suppress(self._tk.TclError):
                     self.root.after_cancel(job)
         self._preview_job = self._status_job = self._toast_job = None
-        self._hotkeys.stop()
-        self._tray.stop()
+        # Arm the destroy watchdog first: nothing below may be able to keep the window alive.
+        with contextlib.suppress(self._tk.TclError):
+            self.root.after(int((timeout + 0.5) * 1000), self._finalize_destroy)
         with contextlib.suppress(self._tk.TclError):
             self.root.withdraw()
-            self.root.after(int((timeout + 0.5) * 1000), self._finalize_destroy)
+        # pynput/pystray teardown can block on OS backends; never do it on the Tk thread.
+        for service in (self._hotkeys, self._tray):
+            threading.Thread(
+                target=self._stop_service, args=(service,), name="mirrorlab-stop-service", daemon=True
+            ).start()
         _shutdown_async(
             self.runner,
             timeout=timeout,
