@@ -6,6 +6,8 @@
 #include <mferror.h>
 #include <mfvirtualcamera.h>
 #include <sddl.h>
+// Instantiate the KS GUIDs here: ksguid.lib is not shipped by current Windows SDKs.
+#include <initguid.h>
 #include <ks.h>
 #include <ksmedia.h>
 #include <ksproxy.h>

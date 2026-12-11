@@ -30,8 +30,9 @@ the Frame Server allocator. SetDefaultAllocator returns E_NOTIMPL.
 SetD3DManager returns E_NOTIMPL until a DXGI path exists. VCamSample forwards
 managers to an actual GPU implementation; it does not establish that silently
 accepting an unused manager is required. Compatibility with GPU-oriented consumers
-therefore remains unverified. KS GUIDs come from ksguid.lib, not initguid.h, avoiding
-a second set of GUID definitions.
+therefore remains unverified. KS GUIDs are instantiated in source.cpp through initguid.h because current
+Windows SDKs no longer ship ksguid.lib; DEFINE_GUID uses selectany, so the
+linker folds any duplicate definitions.
 
 CI builds x64/ARM64 and runs Python 3.11 transport tests on Windows x64.
 MSVC compilation has not been run on the maintainer's Mac. Hardware testing still
