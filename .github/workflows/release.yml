@@ -61,7 +61,7 @@ jobs:
             xvfb imagemagick
 
       - name: Install MirrorLab and PyInstaller
-        run: python -m pip install ".[vcam,packaging]"
+        run: python -m pip install ".[vcam,desktop-extras,packaging]"
 
       - id: version
         shell: bash

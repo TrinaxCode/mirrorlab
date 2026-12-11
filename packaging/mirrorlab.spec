@@ -45,6 +45,15 @@ if importlib.util.find_spec("pyvirtualcam") is not None:
     binaries += vcam_binaries
     hiddenimports += vcam_hidden
 
+# Tray icon and global hotkeys (LGPL-3.0 `desktop-extras`) are optional too: the app
+# disables those features at runtime when they are missing.
+for optional in ("pystray", "pynput"):
+    if importlib.util.find_spec(optional) is not None:
+        opt_datas, opt_binaries, opt_hidden = collect_all(optional)
+        datas += opt_datas
+        binaries += opt_binaries
+        hiddenimports += opt_hidden
+
 # Things that get pulled in transitively but that the app never uses.
 excludes = ["pytest", "IPython", "notebook", "scipy", "pandas", "PyQt5", "PyQt6", "PySide2", "PySide6"]
 
