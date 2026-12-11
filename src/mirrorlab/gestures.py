@@ -62,6 +62,11 @@ FINGER_NAMES: Tuple[str, ...] = ("thumb", "index", "middle", "ring", "pinky")
 # MediaPipe hand landmark indices.
 WRIST = 0
 THUMB_CMC, THUMB_MCP, THUMB_IP, THUMB_TIP = 1, 2, 3, 4
+
+#: A thumb tip this far along the index->pinky line (0 = index knuckle, 1 = pinky
+#: knuckle) is folded across the palm. A flat "stop" palm keeps the thumb beside the
+#: index (measured -0.85 to -0.34 on real hands); a tucked thumb sits near 0.4.
+THUMB_ACROSS_MIN = 0.25
 INDEX_MCP, INDEX_PIP, INDEX_DIP, INDEX_TIP = 5, 6, 7, 8
 MIDDLE_MCP, MIDDLE_PIP, MIDDLE_DIP, MIDDLE_TIP = 9, 10, 11, 12
 RING_MCP, RING_PIP, RING_DIP, RING_TIP = 13, 14, 15, 16
@@ -114,6 +119,15 @@ class HandPose:
     fingers_together: float
     ok_ring_ratio: float
     source: Optional["HandObservation"] = None
+    #: Where the thumb tip sits along the index->pinky knuckle line: about 0 or below
+    #: when it rests beside the hand, and above :data:`THUMB_ACROSS_MIN` when it is
+    #: folded across the palm. Independent of handedness and of hand rotation.
+    thumb_across: float = 0.0
+
+    @property
+    def thumb_tucked(self) -> bool:
+        """True when the thumb is folded across the palm (as in a "four" count)."""
+        return self.thumb_across >= THUMB_ACROSS_MIN
 
     # -- finger queries ---------------------------------------------------- #
     def is_extended(self, finger: str) -> bool:
@@ -304,6 +318,12 @@ def analyze_hand(hand: "HandObservation") -> HandPose:
     rotation = math.degrees(math.atan2(index_mcp[1] - pinky_mcp[1], index_mcp[0] - pinky_mcp[0]))
     fingers_together = _mean_adjacent_gap(fingertips) / scale
 
+    knuckle_line = pinky_mcp - index_mcp
+    line_length_sq = float(np.dot(knuckle_line, knuckle_line))
+    thumb_across = (
+        float(np.dot(thumb_tip - index_mcp, knuckle_line) / line_length_sq) if line_length_sq > 1e-9 else 0.0
+    )
+
     return HandPose(
         handedness=hand.handedness,
         fingers=fingers,
@@ -318,6 +338,7 @@ def analyze_hand(hand: "HandObservation") -> HandPose:
         fingers_together=float(fingers_together),
         ok_ring_ratio=float(ok_ring_ratio),
         source=hand,
+        thumb_across=thumb_across,
     )
 
 
@@ -370,6 +391,11 @@ def _confidence(pose: HandPose, names: Sequence[str], wanted_extended: bool) -> 
 
 
 def _match_ok(pose: HandPose) -> float:
+    # The ring of an OK is made by *bending* the index down to the thumb. A straight
+    # index whose tip merely looks close to the thumb in 2-D (a flat palm tilted away
+    # from the camera) is not an OK sign.
+    if pose.is_extended("index"):
+        return 0.0
     touch = clamp((0.55 - pose.pinch_ratio) / 0.30, 0.0, 1.0)
     others = (
         int(pose.is_extended("middle")) + int(pose.is_extended("ring")) + int(pose.is_extended("pinky"))
@@ -445,7 +471,15 @@ def _match_call_me(pose: HandPose) -> float:
 
 
 def _match_open_palm(pose: HandPose) -> float:
-    if pose.extended_count < 5:
+    """Four long fingers up and the thumb *not* folded across the palm.
+
+    The thumb is deliberately not required to swing away: a natural "stop" palm
+    keeps it resting beside the index, and demanding more made the privacy
+    gesture miss real hands.
+    """
+    if not all(pose.is_extended(name) for name in ("index", "middle", "ring", "pinky")):
+        return 0.0
+    if pose.thumb_tucked:
         return 0.0
     spread = clamp((pose.spread - 0.55) / 0.55, 0.0, 1.0)
     return 0.65 + 0.35 * spread
@@ -492,7 +526,7 @@ _register(
         _match_open_palm,
         0.6,
         "count",
-        "Five extended fingers — 'stop', or the reset gesture.",
+        "A flat hand with the fingers up — 'stop', or the reset gesture.",
         action="reset",
     )
 )
@@ -539,13 +573,14 @@ _register(
 def _match_four(pose: HandPose) -> float:
     """Index, middle, ring and pinky up *and the thumb tucked in*.
 
-    The thumb constraint is a hard gate rather than a weighted term: a hand
-    with all five fingers out is an open palm, and scoring it 4/5 would let
-    "four" outrank "open_palm" — which is exactly the bug this prevents.
+    The thumb constraint is a hard gate rather than a weighted term, and it is
+    complementary to :func:`_match_open_palm`: a thumb folded across the palm
+    is "four", anything else with four fingers up is an open palm, so the two
+    can never outrank each other.
     """
     if not all(pose.is_extended(name) for name in ("index", "middle", "ring", "pinky")):
         return 0.0
-    if pose.is_extended("thumb"):
+    if not pose.thumb_tucked:
         return 0.0
     return 0.7 + 0.3 * _confidence(pose, ["thumb"], False)
 
@@ -559,7 +594,7 @@ _register(
         _match_four,
         0.72,
         "count",
-        "Four fingers up, thumb folded.",
+        "Four fingers up, thumb folded across the palm.",
     )
 )
 _register(
