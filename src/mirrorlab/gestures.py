@@ -67,6 +67,12 @@ THUMB_CMC, THUMB_MCP, THUMB_IP, THUMB_TIP = 1, 2, 3, 4
 #: knuckle) is folded across the palm. A flat "stop" palm keeps the thumb beside the
 #: index (measured -0.85 to -0.34 on real hands); a tucked thumb sits near 0.4.
 THUMB_ACROSS_MIN = 0.25
+#: A thumb whose tip projects this far *outside* the index knuckle (negative
+#: ``thumb_across``) sticks out to the side: it counts as extended even when it
+#: looks short in 2-D, as in the "I love you" hand held up towards the camera.
+THUMB_OUT_MAX = -0.5
+#: The thumb must also be nearly straight (IP angle, degrees) to count as out.
+THUMB_OUT_MIN_ANGLE = 150.0
 INDEX_MCP, INDEX_PIP, INDEX_DIP, INDEX_TIP = 5, 6, 7, 8
 MIDDLE_MCP, MIDDLE_PIP, MIDDLE_DIP, MIDDLE_TIP = 9, 10, 11, 12
 RING_MCP, RING_PIP, RING_DIP, RING_TIP = 13, 14, 15, 16
@@ -288,7 +294,13 @@ def analyze_hand(hand: "HandObservation") -> HandPose:
         0.0,
         1.0,
     )
-    thumb_extended = thumb_curl < 0.5 and thumb_away > 0.62
+    knuckle_line = pinky_mcp - index_mcp
+    line_length_sq = float(np.dot(knuckle_line, knuckle_line))
+    thumb_across = (
+        float(np.dot(thumb_tip - index_mcp, knuckle_line) / line_length_sq) if line_length_sq > 1e-9 else 0.0
+    )
+    thumb_out_sideways = thumb_across <= THUMB_OUT_MAX and thumb_angle >= THUMB_OUT_MIN_ANGLE
+    thumb_extended = (thumb_curl < 0.5 and thumb_away > 0.62) or thumb_out_sideways
     fingers["thumb"] = FingerState(
         name="thumb",
         extended=bool(thumb_extended),
@@ -317,12 +329,6 @@ def analyze_hand(hand: "HandObservation") -> HandPose:
 
     rotation = math.degrees(math.atan2(index_mcp[1] - pinky_mcp[1], index_mcp[0] - pinky_mcp[0]))
     fingers_together = _mean_adjacent_gap(fingertips) / scale
-
-    knuckle_line = pinky_mcp - index_mcp
-    line_length_sq = float(np.dot(knuckle_line, knuckle_line))
-    thumb_across = (
-        float(np.dot(thumb_tip - index_mcp, knuckle_line) / line_length_sq) if line_length_sq > 1e-9 else 0.0
-    )
 
     return HandPose(
         handedness=hand.handedness,
@@ -482,7 +488,10 @@ def _match_open_palm(pose: HandPose) -> float:
     if pose.thumb_tucked:
         return 0.0
     spread = clamp((pose.spread - 0.55) / 0.55, 0.0, 1.0)
-    return 0.65 + 0.35 * spread
+    # All five fingers up is unambiguous: it must outscore the partial credit a
+    # counting pattern such as "eight" (four of its five fingers right) earns.
+    base = 0.85 if pose.is_extended("thumb") else 0.65
+    return base + (1.0 - base) * spread
 
 
 def _match_fist(pose: HandPose) -> float:

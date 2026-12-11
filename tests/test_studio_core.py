@@ -476,3 +476,16 @@ class TestAwayDetector:
 
     def test_zero_timeout_disables_it(self):
         assert AwayDetector(0.0).update(False, now=999.0) is False
+
+
+def test_call_me_gesture_sends_a_star_reaction_with_a_short_hold():
+    """Thumb and pinky out (call me / shaka) is the Studio's star reaction."""
+    from mirrorlab.studio.settings import STUDIO_BINDINGS, STUDIO_DWELL, StudioSettings
+
+    assert STUDIO_BINDINGS["call_me"] == "reaction:star"
+    assert STUDIO_DWELL["call_me"] == 0.6
+    settings = StudioSettings()
+    assert settings.bindings["call_me"] == "reaction:star"
+    # The existing reactions keep their gestures.
+    assert settings.bindings["ily"] == "reaction:love"
+    assert settings.bindings["thumbs_up"] == "reaction:thumbs_up"

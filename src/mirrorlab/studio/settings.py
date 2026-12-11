@@ -51,6 +51,7 @@ STUDIO_BINDINGS: Dict[str, str] = {
     "thumbs_up": "reaction:thumbs_up",
     "ily": "reaction:love",
     "ok": "reaction:ok",
+    "call_me": "reaction:star",
 }
 
 #: Per-gesture hold time in seconds before the action fires.
@@ -60,6 +61,7 @@ STUDIO_DWELL: Dict[str, float] = {
     "thumbs_up": 0.6,
     "ily": 0.6,
     "ok": 0.6,
+    "call_me": 0.6,
 }
 
 #: Built-in profiles. Each is a partial settings mapping.
