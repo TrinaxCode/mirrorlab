@@ -17,6 +17,29 @@ The fixed CLSID is `{6FBB7F42-72E7-4B31-9D63-FF39D237A128}` in `camera.h` (also
 mirrored in Python). Windows may append “Windows Virtual Camera” to the displayed
 name, **MirrorLab Camera (experimental)**.
 
+## Status
+
+Implemented: CPU RGB32/NV12 samples with positive top-down strides, source
+service/KS/allocator-control interfaces, stream state/KS interfaces, color capture
+attributes and a legacy 30 fps sensor profile. QueryInterface exposes these
+interfaces through WRL. Unsupported KS controls return ERROR_SET_NOT_FOUND;
+services return MF_E_UNSUPPORTED_SERVICE. Allocation is reported as
+UsesCustomAllocator because this source creates CPU samples itself, not through
+the Frame Server allocator. SetDefaultAllocator returns E_NOTIMPL.
+
+SetD3DManager returns E_NOTIMPL until a DXGI path exists. VCamSample forwards
+managers to an actual GPU implementation; it does not establish that silently
+accepting an unused manager is required. Compatibility with GPU-oriented consumers
+therefore remains unverified. KS GUIDs come from ksguid.lib, not initguid.h, avoiding
+a second set of GUID definitions.
+
+CI builds x64/ARM64 and runs Python 3.11 transport tests on Windows x64.
+MSVC compilation has not been run on the maintainer's Mac. Hardware testing still
+must cover activation, state transitions, Frame Server allocation/CPU fallback,
+orientation/colors, multiple consumers, reboot persistence and uninstall, and
+Camera/Zoom/Meet/Teams interoperability (see the acceptance checklist below).
+No shared-memory layout or security descriptor changes are included.
+
 ## Build (Windows only)
 
 Windows 11 build 22000+, Visual Studio 2022 C++ desktop tools, CMake 3.24+ and a

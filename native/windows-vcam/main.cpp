@@ -6,6 +6,7 @@
 #include <mfvirtualcamera.h>
 #include <wrl/client.h>
 #include <iostream>
+#include <cwchar>
 #include <string>
 #include <filesystem>
 using Microsoft::WRL::ComPtr;

@@ -8,6 +8,7 @@
 #include <sddl.h>
 #include <ks.h>
 #include <ksmedia.h>
+#include <ksproxy.h>
 #include <wrl.h>
 #include <atomic>
 #include <algorithm>
@@ -133,17 +134,18 @@ static HRESULT MakeType(UINT32 width, UINT32 height, REFGUID subtype, IMFMediaTy
     CHECK(type->SetUINT32(MF_MT_ALL_SAMPLES_INDEPENDENT, TRUE));
     CHECK(type->SetUINT32(MF_MT_FIXED_SIZE_SAMPLES, TRUE));
     CHECK(type->SetUINT32(MF_MT_SAMPLE_SIZE, width * height * (subtype == MFVideoFormat_NV12 ? 3 : 8) / 2));
-    // RGB32 uses a negative stride for a top-down DIB. NV12 is always top-down.
-    CHECK(type->SetUINT32(MF_MT_DEFAULT_STRIDE, subtype == MFVideoFormat_NV12 ? width : static_cast<UINT32>(-static_cast<LONG>(width * 4))));
+    // Both payloads are top-down; RGB32 rows advance by width * 4 bytes.
+    CHECK(type->SetUINT32(MF_MT_DEFAULT_STRIDE, subtype == MFVideoFormat_NV12 ? width : width * 4));
     CHECK(type->SetUINT32(MF_MT_VIDEO_NOMINAL_RANGE, MFNominalRange_16_235));
     return type.CopyTo(output);
 }
 
-class Stream final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, ChainInterfaces<IMFMediaStream, IMFMediaEventGenerator>>, private Lifetime {
+class Stream final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, ChainInterfaces<IMFMediaStream2, IMFMediaStream, IMFMediaEventGenerator>, IKsControl>, private Lifetime {
     std::mutex mutex_;
     std::condition_variable cv_;
     std::thread worker_;
     bool shutdown_{false}, started_{false};
+    MF_STREAM_STATE state_{MF_STREAM_STATE_STOPPED};
     std::deque<ComPtr<IUnknown>> requests_;
     ComPtr<IMFMediaSource> source_;
     ComPtr<IMFStreamDescriptor> descriptor_;
@@ -225,7 +227,7 @@ public:
     void Shutdown() {
         {
             std::lock_guard<std::mutex> guard(mutex_);
-            shutdown_ = true; started_ = false; requests_.clear();
+            shutdown_ = true; started_ = false; state_ = MF_STREAM_STATE_STOPPED; requests_.clear();
             if (events_) events_->Shutdown();
             source_.Reset();
         }
@@ -246,7 +248,7 @@ public:
             (subtype != MFVideoFormat_NV12 && subtype != MFVideoFormat_RGB32)) return MF_E_INVALIDMEDIATYPE;
         type_.Reset();
         CHECK(MakeType(width, height, subtype, &type_));
-        started_ = true; timestamp_ = 0;
+        started_ = true; state_ = MF_STREAM_STATE_RUNNING; timestamp_ = 0;
         PROPVARIANT value{}; value.vt = VT_I8; value.hVal.QuadPart = 0;
         CHECK(events_->QueueEventParamVar(MEStreamStarted, GUID_NULL, S_OK, &value));
         cv_.notify_all(); return S_OK;
@@ -254,7 +256,7 @@ public:
     HRESULT Stop() {
         std::lock_guard<std::mutex> guard(mutex_);
         if (shutdown_) return MF_E_SHUTDOWN;
-        started_ = false; requests_.clear(); cv_.notify_all();
+        started_ = false; state_ = MF_STREAM_STATE_STOPPED; requests_.clear(); cv_.notify_all();
         return events_->QueueEventParamVar(MEStreamStopped, GUID_NULL, S_OK, nullptr);
     }
     STDMETHODIMP GetEvent(DWORD flags, IMFMediaEvent** event) override { return events_->GetEvent(flags, event); }
@@ -266,6 +268,58 @@ public:
         return shutdown_ ? MF_E_SHUTDOWN : source_.CopyTo(source);
     }
     STDMETHODIMP GetStreamDescriptor(IMFStreamDescriptor** descriptor) override { return descriptor_.CopyTo(descriptor); }
+
+    STDMETHODIMP SetStreamState(MF_STREAM_STATE state) override {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (shutdown_) return MF_E_SHUTDOWN;
+        if (state == state_) return S_OK;
+        switch (state) {
+        case MF_STREAM_STATE_RUNNING:
+            // Source::Start establishes the canonical type before streaming.
+            if (!type_) return MF_E_INVALID_STATE_TRANSITION;
+            started_ = true;
+            break;
+        case MF_STREAM_STATE_PAUSED:
+            if (state_ != MF_STREAM_STATE_RUNNING) return MF_E_INVALID_STATE_TRANSITION;
+            started_ = false;
+            break;
+        case MF_STREAM_STATE_STOPPED:
+            started_ = false;
+            requests_.clear();
+            break;
+        default:
+            return MF_E_INVALID_STATE_TRANSITION;
+        }
+        state_ = state;
+        cv_.notify_all();
+        return S_OK;
+    }
+    STDMETHODIMP GetStreamState(MF_STREAM_STATE* state) override {
+        if (!state) return E_POINTER;
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (shutdown_) return MF_E_SHUTDOWN;
+        *state = state_;
+        return S_OK;
+    }
+
+    // Unsupported camera controls follow the VCamSample contract.
+    STDMETHODIMP KsProperty(PKSPROPERTY property, ULONG, LPVOID, ULONG, ULONG* returned) override {
+        if (!returned) return E_POINTER;
+        *returned = 0;
+        if (!property) return E_POINTER;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+    }
+    STDMETHODIMP KsMethod(PKSMETHOD method, ULONG, LPVOID, ULONG, ULONG* returned) override {
+        if (!returned) return E_POINTER;
+        *returned = 0;
+        if (!method) return E_POINTER;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+    }
+    STDMETHODIMP KsEvent(PKSEVENT, ULONG, LPVOID, ULONG, ULONG* returned) override {
+        if (!returned) return E_POINTER;
+        *returned = 0;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+    }
     STDMETHODIMP RequestSample(IUnknown* token) override {
         std::lock_guard<std::mutex> guard(mutex_);
         if (shutdown_) return MF_E_SHUTDOWN;
@@ -275,7 +329,7 @@ public:
     }
 };
 
-class Source final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, ChainInterfaces<IMFMediaSourceEx, IMFMediaSource, IMFMediaEventGenerator>>, private Lifetime {
+class Source final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, ChainInterfaces<IMFMediaSourceEx, IMFMediaSource, IMFMediaEventGenerator>, IMFGetService, IKsControl, IMFSampleAllocatorControl>, private Lifetime {
     std::mutex mutex_;
     bool shutdown_{false}, announced_{false};
     ComPtr<IMFMediaEventQueue> events_;
@@ -286,12 +340,22 @@ class Source final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, ChainInt
 public:
     HRESULT Initialize() {
         CHECK(MFCreateEventQueue(&events_));
-        CHECK(MFCreateAttributes(&attributes_, 2));
+        CHECK(MFCreateAttributes(&attributes_, 4));
+        CHECK(attributes_->SetGUID(MFT_TRANSFORM_CLSID_Attribute, CLSID_MirrorLabCamera));
+        // Only the legacy <=30 fps profile matches our advertised formats.
+        ComPtr<IMFSensorProfileCollection> profiles;
+        ComPtr<IMFSensorProfile> profile;
+        CHECK(MFCreateSensorProfileCollection(&profiles));
+        CHECK(MFCreateSensorProfile(KSCAMERAPROFILE_Legacy, 0, nullptr, &profile));
+        CHECK(profile->AddProfileFilter(0, L"((RES==;FRT<=30,1;SUT==))"));
+        CHECK(profiles->AddProfile(profile.Get()));
+        CHECK(attributes_->SetUnknown(MF_DEVICEMFT_SENSORPROFILE_COLLECTION, profiles.Get()));
         CHECK(attributes_->SetGUID(MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE, MF_DEVSOURCE_ATTRIBUTE_SOURCE_TYPE_VIDCAP_GUID));
         CHECK(attributes_->SetUINT32(MF_VIRTUALCAMERA_PROVIDE_ASSOCIATED_CAMERA_SOURCES, FALSE));
-        CHECK(MFCreateAttributes(&streamAttributes_, 3));
+        CHECK(MFCreateAttributes(&streamAttributes_, 4));
         CHECK(streamAttributes_->SetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, PINNAME_VIDEO_CAPTURE));
         CHECK(streamAttributes_->SetUINT32(MF_DEVICESTREAM_STREAM_ID, 0));
+        CHECK(streamAttributes_->SetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, MFFrameSourceTypes_Color));
         CHECK(streamAttributes_->SetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, TRUE));
         std::array<ComPtr<IMFMediaType>, 4> types;
         CHECK(MakeType(1280, 720, MFVideoFormat_NV12, &types[0]));
@@ -367,7 +431,53 @@ public:
     }
     STDMETHODIMP GetSourceAttributes(IMFAttributes** attrs) override { return attributes_.CopyTo(attrs); }
     STDMETHODIMP GetStreamAttributes(DWORD id, IMFAttributes** attrs) override { return id ? MF_E_INVALIDSTREAMNUMBER : streamAttributes_.CopyTo(attrs); }
-    STDMETHODIMP SetD3DManager(IUnknown*) override { return S_OK; } // CPU buffers only; no GPU dependency.
+
+    STDMETHODIMP SetD3DManager(IUnknown*) override {
+        // No DXGI allocation path: do not claim to accept a manager we cannot use.
+        return E_NOTIMPL;
+    }
+    STDMETHODIMP GetService(REFGUID, REFIID, void** object) override {
+        if (!object) return E_POINTER;
+        *object = nullptr;
+        return MF_E_UNSUPPORTED_SERVICE;
+    }
+    STDMETHODIMP SetDefaultAllocator(DWORD id, IUnknown* allocator) override {
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (shutdown_) return MF_E_SHUTDOWN;
+        if (id != 0) return MF_E_INVALIDSTREAMNUMBER;
+        if (!allocator) return E_POINTER;
+        // UsesCustomAllocator: samples are allocated by our CPU memory path.
+        return E_NOTIMPL;
+    }
+    STDMETHODIMP GetAllocatorUsage(DWORD id, DWORD* input, MFSampleAllocatorUsage* usage) override {
+        if (!input || !usage) return E_POINTER;
+        std::lock_guard<std::mutex> guard(mutex_);
+        if (shutdown_) return MF_E_SHUTDOWN;
+        if (id != 0) return MF_E_INVALIDSTREAMNUMBER;
+        *input = 0;
+        *usage = MFSampleAllocatorUsage_UsesCustomAllocator;
+        return S_OK;
+    }
+
+    // Unsupported camera controls follow the VCamSample contract.
+    STDMETHODIMP KsProperty(PKSPROPERTY property, ULONG, LPVOID, ULONG, ULONG* returned) override {
+        if (!returned) return E_POINTER;
+        *returned = 0;
+        if (!property) return E_POINTER;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+    }
+    STDMETHODIMP KsMethod(PKSMETHOD method, ULONG, LPVOID, ULONG, ULONG* returned) override {
+        if (!returned) return E_POINTER;
+        *returned = 0;
+        if (!method) return E_POINTER;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+    }
+    STDMETHODIMP KsEvent(PKSEVENT, ULONG, LPVOID, ULONG, ULONG* returned) override {
+        if (!returned) return E_POINTER;
+        *returned = 0;
+        return HRESULT_FROM_WIN32(ERROR_SET_NOT_FOUND);
+    }
+
 };
 
 class Activate final : public RuntimeClass<RuntimeClassFlags<ClassicCom>, ChainInterfaces<IMFActivate, IMFAttributes>>, private Lifetime {
