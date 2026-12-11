@@ -9,8 +9,13 @@ is written around three operational rules:
    rate; if no new camera frame has arrived it repeats the last output.
 2. **No silent freeze.** If the camera stalls, the output becomes the privacy
    cover (not the last picture of you), and the session tries to reopen the
-   camera until it is back or the user stops it.
-3. **Clean shutdown.** Ctrl-C, SIGTERM, ``ctl quit`` and ``q`` in the preview
+   camera until it is back or the user stops it. Reopening runs on a background
+   thread with backoff, so a driver that hangs never stops the output.
+3. **One bad frame is one bad frame.** If the pipeline raises, the session sends
+   the last good output (or the cover, when privacy or a background effect is
+   on, so the raw camera picture is never shown) and carries on. Problems the
+   user should know about are published as :attr:`StudioState.health`.
+4. **Clean shutdown.** Ctrl-C, SIGTERM, ``ctl quit`` and ``q`` in the preview
    all end the loop through the same path, which releases the camera, closes
    the virtual device and removes the control file.
 """
@@ -29,15 +34,16 @@ from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from ..camera import CameraError, open_source
+from ..camera import open_source
 from ..config import Config
 from ..utils.logging import get_logger
 from .control import ControlServer
 from .perception import AsyncPerception
 from .pipeline import FrameResult, StudioPipeline
 from .settings import StudioSettings
-from .state import StudioState
+from .state import HealthIssue, StudioState
 from .vcam import FrameSink, NullSink, OutputError
+from .vcam import probe as vcam_probe
 
 __all__ = ["LatencyStats", "SessionReport", "StudioSession"]
 
@@ -45,8 +51,129 @@ log = get_logger("studio.session")
 
 #: Seconds without a new camera frame before the output switches to the cover.
 STALL_SECONDS = 1.5
-#: Seconds between attempts to reopen a lost camera.
+#: Seconds between attempts to reopen a lost camera (the first retry delay).
 REOPEN_INTERVAL = 3.0
+#: Upper bound for the reopen backoff, which doubles after every failed attempt.
+REOPEN_MAX_INTERVAL = 30.0
+#: Seconds shutdown waits for a reopen thread stuck inside a camera driver.
+REOPEN_JOIN_TIMEOUT = 2.0
+#: Seconds between two log lines about the same recurring per-frame error.
+ERROR_LOG_INTERVAL = 5.0
+#: Consecutive pipeline failures after which the session reports itself degraded.
+DEGRADED_AFTER_FAILURES = 30
+
+
+def _release(source: Any) -> None:
+    """Release a capture source, never raising."""
+    closer = getattr(source, "release", None)
+    if callable(closer):
+        try:
+            closer()
+        except Exception as exc:  # the device may already be gone
+            log.debug("source release failed: %s", exc)
+
+
+class _RateLimitedLog:
+    """Logs a recurring error once per ``interval`` seconds, with a suppressed count."""
+
+    def __init__(
+        self, interval: float = ERROR_LOG_INTERVAL, clock: Callable[[], float] = time.monotonic
+    ) -> None:
+        self.interval = float(interval)
+        self._clock = clock
+        self._last: Dict[str, float] = {}
+        self._suppressed: Dict[str, int] = defaultdict(int)
+
+    def warning(self, key: str, message: str, *args: Any) -> None:
+        now = self._clock()
+        last = self._last.get(key)
+        if last is not None and now - last < self.interval:
+            self._suppressed[key] += 1
+            return
+        self._last[key] = now
+        suppressed = self._suppressed.pop(key, 0)
+        if suppressed:
+            message += " (%d similar messages suppressed)"
+            args = (*args, suppressed)
+        log.warning(message, *args)
+
+
+class _Reopener:
+    """Reopens a lost camera on a background thread so the output loop never waits.
+
+    The loop hands over the stalled source with :meth:`start`; the thread releases
+    it, then calls ``opener`` until it succeeds, waiting ``interval`` seconds after
+    the first failure and doubling up to ``max_interval``. The new source is picked
+    up with :meth:`take`. :meth:`close` stops retrying, waits a bounded time, and
+    guarantees that a source opened after the session ended is released, not leaked.
+    """
+
+    def __init__(self, opener: Callable[[], Any], interval: float, max_interval: float) -> None:
+        self._opener = opener
+        self._interval = max(0.0, float(interval))
+        self._max_interval = max(self._interval, float(max_interval))
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._closed = False
+        self._result: Any = None
+        self._thread: Optional[threading.Thread] = None
+        self.failures = 0
+
+    @property
+    def busy(self) -> bool:
+        thread = self._thread
+        return thread is not None and thread.is_alive()
+
+    def start(self, stalled: Any) -> None:
+        if self.busy:
+            return
+        self._thread = threading.Thread(
+            target=self._run, args=(stalled,), name="mirrorlab-camera-reopen", daemon=True
+        )
+        self._thread.start()
+
+    def take(self) -> Any:
+        """The reopened source, once, or ``None`` while there is none."""
+        with self._lock:
+            source, self._result = self._result, None
+        return source
+
+    def _run(self, stalled: Any) -> None:
+        log.warning("camera stalled; trying to reopen it")
+        _release(stalled)
+        delay = self._interval
+        while not self._wake.is_set():
+            try:
+                source = self._opener()
+                if source is None:
+                    raise RuntimeError("the camera opener returned nothing")
+            except Exception as exc:  # any driver failure: retry, never crash
+                self.failures += 1
+                log.warning("reopen failed (%s: %s); retrying in %.1fs", type(exc).__name__, exc, delay)
+                if self._wake.wait(delay):
+                    return
+                delay = min(max(delay * 2.0, 0.001), self._max_interval)
+                continue
+            with self._lock:
+                if not self._closed:
+                    self._result = source
+                    log.info("camera reopened")
+                    return
+            _release(source)  # the session ended while the driver was opening it
+            return
+
+    def close(self, timeout: float = REOPEN_JOIN_TIMEOUT) -> None:
+        with self._lock:
+            self._closed = True
+            pending, self._result = self._result, None
+        self._wake.set()
+        if pending is not None:
+            _release(pending)
+        thread = self._thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout)
+            if thread.is_alive():
+                log.warning("camera reopen is stuck in the driver; leaving it to finish in the background")
 
 
 class LatencyStats:
@@ -81,6 +208,8 @@ class SessionReport:
     camera_frames: int = 0
     stalls: int = 0
     fail_closed_frames: int = 0
+    #: Frames whose pipeline raised; the previous output or the cover was sent instead.
+    pipeline_errors: int = 0
     device: str = ""
     latency: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
@@ -102,6 +231,7 @@ class SessionReport:
             "repeated_frames": self.repeated,
             "camera_stalls": self.stalls,
             "fail_closed_frames": self.fail_closed_frames,
+            "pipeline_errors": self.pipeline_errors,
             "device": self.device,
             "latency_ms": self.latency,
         }
@@ -160,6 +290,13 @@ class StudioSession:
         self.pipeline: Optional[StudioPipeline] = None
         self._control: Optional[ControlServer] = None
         self._fps_now = 0.0
+        self._detectors: Optional[Tuple[Any, Any]] = None
+        self._reopener: Optional[_Reopener] = None
+        self._errors = _RateLimitedLog()
+        #: Tunables, read when :meth:`run` starts (tests shorten them).
+        self.stall_seconds = STALL_SECONDS
+        self.reopen_interval = REOPEN_INTERVAL
+        self.reopen_max_interval = REOPEN_MAX_INTERVAL
 
     # ------------------------------------------------------------------ #
     def stop(self) -> None:
@@ -212,74 +349,132 @@ class StudioSession:
         settings = self.settings
         report = SessionReport()
         self._install_signal_handlers()
+        self._reopener = _Reopener(
+            lambda: self._open_source(), self.reopen_interval, self.reopen_max_interval
+        )
+        started: Optional[float] = None
 
-        self._source = self._open_source()
-
-        perception, segmenter = self._build_detectors()
-        self.pipeline = StudioPipeline(settings, self.state, perception, segmenter)
-        self.state = self.pipeline.state  # the pipeline reconciles `replace` availability
-
+        # Everything that acquires a resource is inside the try, so a failure at
+        # any setup step still releases the camera, the detectors and the sink.
         try:
-            self.sink.open(settings.width, settings.height, settings.fps)
-        except OutputError:
-            self._shutdown()
-            raise
-        report.device = getattr(self.sink, "device", "")
+            self._source = self._open_source()
 
-        if self.control_enabled:
-            self._control = ControlServer(self.state, status=self._status, on_quit=self.stop)
-            self._control.start()
+            perception, segmenter = self._build_detectors()
+            self._detectors = (perception, segmenter)
+            self._report_segmentation(segmenter)
+            self.pipeline = StudioPipeline(settings, self.state, perception, segmenter)
+            self.state = self.pipeline.state  # the pipeline reconciles `replace` availability
 
-        preview_ok = self.preview
-        period = 1.0 / settings.fps
-        started = time.perf_counter()
-        next_tick = started
-        last_seq = -1
-        last_output: Optional[np.ndarray] = None
-        last_frame_at = started
-        next_reopen = 0.0
-        was_stalled = False
-        frames_in_second, second_start = 0, started
+            self._open_sink()
+            report.device = getattr(self.sink, "device", "")
 
-        try:
+            if self.control_enabled:
+                self._control = ControlServer(self.state, status=self._status, on_quit=self.stop)
+                self._control.start()
+
+            preview_ok = self.preview
+            period = 1.0 / settings.fps
+            started = time.perf_counter()
+            next_tick = started
+            last_seq = -1
+            last_output: Optional[np.ndarray] = None
+            last_frame_at = started
+            next_reopen = 0.0
+            was_stalled = False
+            consecutive_errors = 0
+            segmentation_degraded = False
+            frames_in_second, second_start = 0, started
+            finite = self.synthetic or isinstance(self.source_spec, (str, Path))
+
             while not self._stop.is_set():
                 if max_frames and report.frames >= max_frames:
                     break
                 now = time.perf_counter()
-                t_read = now
-                seq = getattr(self._source, "sequence", None)
-                fresh = seq is None or seq != last_seq
-                frame = self._source.read(timeout=period) if fresh else None
 
-                finite = self.synthetic or isinstance(self.source_spec, (str, Path))
-                if frame is None and fresh and finite and not getattr(self._source, "is_alive", True):
+                reopened = self._reopener.take()
+                if reopened is not None:
+                    self._source = reopened
+                    last_seq = -1
+                    next_reopen = now + self.reopen_interval
+
+                source = self._source
+                t_read = now
+                frame: Optional[np.ndarray] = None
+                fresh = False
+                if source is not None:  # None while a reopen is in flight
+                    try:
+                        seq = getattr(source, "sequence", None)
+                        fresh = seq is None or seq != last_seq
+                        frame = source.read(timeout=period) if fresh else None
+                    except Exception as exc:  # a broken driver is a stall, not a crash
+                        self._errors.warning("read", "camera read failed (%s: %s)", type(exc).__name__, exc)
+                        seq, fresh, frame = None, False, None
+
+                if frame is None and fresh and finite and not getattr(source, "is_alive", True):
                     break  # a finite source ended
                 if frame is not None:
                     last_frame_at = time.perf_counter()
                     if seq is not None:
                         last_seq = seq
                     self.stats.record("read", (last_frame_at - t_read) * 1000.0)
-
-                    result = self.pipeline.process(frame)
-                    for stage, ms in result.timings_ms.items():
-                        self.stats.record(stage, ms)
-                    last_output = result.output
                     report.camera_frames += 1
-                    self.stats.record("total", (time.perf_counter() - now) * 1000.0)
-                    self._after_frame(result)
+
+                    try:
+                        result = self.pipeline.process(frame)
+                    except Exception as exc:  # one bad frame must never stop the camera
+                        report.pipeline_errors += 1
+                        consecutive_errors += 1
+                        if report.pipeline_errors == 1:
+                            log.debug("first frame pipeline failure", exc_info=True)
+                        self._errors.warning(
+                            "pipeline", "frame pipeline failed (%s: %s)", type(exc).__name__, exc
+                        )
+                        last_output = self._failure_output(last_output)
+                        if consecutive_errors == DEGRADED_AFTER_FAILURES:
+                            self.state.report_issue(
+                                HealthIssue(
+                                    "pipeline_failing",
+                                    "error",
+                                    f"The last {consecutive_errors} frames failed to process "
+                                    f"({type(exc).__name__}: {exc}); the camera is showing a still or the cover.",
+                                    "Turn effects off one at a time to find the culprit, "
+                                    "or run `mirrorlab doctor`.",
+                                )
+                            )
+                    else:
+                        if consecutive_errors >= DEGRADED_AFTER_FAILURES:
+                            self.state.clear_issue("pipeline_failing")
+                        consecutive_errors = 0
+                        for stage, ms in result.timings_ms.items():
+                            self.stats.record(stage, ms)
+                        last_output = result.output
+                        self.stats.record("total", (time.perf_counter() - now) * 1000.0)
+                        self._after_frame(result)
+                    segmentation_degraded = self._report_segmentation_quality(segmentation_degraded)
                 elif last_output is not None:
                     report.repeated += 1
 
                 # Camera lost: never keep showing the last picture of the user.
-                if (time.perf_counter() - last_frame_at) > STALL_SECONDS:
+                if (time.perf_counter() - last_frame_at) > self.stall_seconds:
                     if not was_stalled:
                         report.stalls += 1
                         was_stalled = True
-                    last_output = self.pipeline.cover_frame()
-                    if time.perf_counter() >= next_reopen:
-                        next_reopen = time.perf_counter() + REOPEN_INTERVAL
-                        self._try_reopen()
+                        self.state.report_issue(
+                            HealthIssue(
+                                "camera_lost",
+                                "error",
+                                "The camera stopped sending frames; the output is covered while "
+                                "MirrorLab reopens it.",
+                                "Check that the camera is connected and not in use by another app.",
+                            )
+                        )
+                    last_output = self._cover()
+                    if self._source is not None and not self._reopener.busy and now >= next_reopen:
+                        stalled, self._source = self._source, None
+                        self._reopener.start(stalled)
                 else:
+                    if was_stalled:
+                        self.state.clear_issue("camera_lost")
                     was_stalled = False
 
                 if last_output is not None:
@@ -306,17 +501,104 @@ class StudioSession:
                 else:
                     next_tick = time.perf_counter()  # we are behind; do not try to catch up
         finally:
-            report.seconds = time.perf_counter() - started
+            if started is not None:
+                report.seconds = time.perf_counter() - started
             report.latency = self.stats.summary()
             if self.pipeline is not None:
                 report.fail_closed_frames = self.pipeline.background.fail_closed_frames
             self._shutdown()
         return report
 
+    def _open_sink(self) -> None:
+        settings = self.settings
+        try:
+            self.sink.open(settings.width, settings.height, settings.fps)
+        except OutputError as exc:
+            fixes: List[str] = []
+            try:
+                fixes = list(vcam_probe().fixes)
+            except Exception as probe_exc:  # diagnosis must not hide the real error
+                log.debug("virtual camera probe failed: %s", probe_exc)
+            lines = [line.strip() for line in str(exc).splitlines() if line.strip()]
+            self.state.report_issue(
+                HealthIssue(
+                    "vcam_not_ready",
+                    "error",
+                    lines[0] if lines else "The virtual camera could not be opened.",
+                    "; ".join(fixes) if fixes else "Run `mirrorlab doctor` for a full check.",
+                )
+            )
+            raise
+
+    def _cover(self) -> np.ndarray:
+        """The privacy cover; a black frame if even drawing the cover fails."""
+        try:
+            return self.pipeline.cover_frame()  # type: ignore[union-attr]
+        except Exception as exc:
+            self._errors.warning("cover", "drawing the cover failed (%s); sending black", exc)
+            return np.zeros((self.settings.height, self.settings.width, 3), dtype=np.uint8)
+
+    def _failure_output(self, last_output: Optional[np.ndarray]) -> np.ndarray:
+        """What to send for a frame whose pipeline raised.
+
+        The last good output is reused only when nothing is supposed to be hidden.
+        With privacy or a background effect on, the cover is sent: the raw frame
+        is never an option, and a still could predate the effect being switched on.
+        """
+        snapshot = self.state.snapshot()
+        if last_output is None or snapshot["privacy"] or snapshot["background"] != "off":
+            return self._cover()
+        return last_output
+
+    def _report_segmentation(self, segmenter: Any) -> None:
+        """Publish why person segmentation is unavailable, if it is."""
+        if segmenter is None or getattr(segmenter, "available", False):
+            return
+        reason = str(getattr(segmenter, "reason", "") or "unknown reason")
+        if getattr(segmenter, "reason_code", "") == "model_download_failed":
+            issue = HealthIssue(
+                "model_download_failed",
+                "warning",
+                f"The person segmentation model could not be downloaded ({reason}). "
+                "Background effects blur the whole frame.",
+                "Check your connection, then run `mirrorlab models --download selfie_segmenter`.",
+            )
+        else:
+            issue = HealthIssue(
+                "segmentation_unavailable",
+                "warning",
+                f"Person segmentation is unavailable ({reason}). Background effects blur the whole frame.",
+                "Run `mirrorlab doctor` to see what is missing.",
+            )
+        self.state.report_issue(issue)
+
+    def _report_segmentation_quality(self, was_degraded: bool) -> bool:
+        """Publish or clear ``segmentation_degraded``; returns the current value."""
+        segmenter = self.pipeline.segmenter if self.pipeline is not None else None
+        degraded = bool(getattr(segmenter, "degraded", False))
+        if degraded == was_degraded:
+            return degraded
+        if degraded:
+            error = str(getattr(segmenter, "last_error", "") or "inference failed")
+            self.state.report_issue(
+                HealthIssue(
+                    "segmentation_degraded",
+                    "warning",
+                    f"Person segmentation keeps failing ({error}); the whole background is hidden until it recovers.",
+                    "If it persists, restart the camera or run `mirrorlab doctor`.",
+                )
+            )
+        else:
+            self.state.clear_issue("segmentation_degraded")
+        return degraded
+
     # ------------------------------------------------------------------ #
     def _after_frame(self, result: FrameResult) -> None:
         if self.state.take_snapshot_request():
-            self._save_snapshot(result.output)
+            try:
+                self._save_snapshot(result.output)
+            except Exception as exc:  # a full disk must not cost a frame
+                log.warning("could not save the snapshot: %s", exc)
 
     def _save_snapshot(self, frame: np.ndarray) -> None:
         directory = Path(self.snapshot_dir)
@@ -339,16 +621,8 @@ class StudioSession:
             "fps": round(self._fps_now, 1),
             "device": getattr(self.sink, "device", ""),
             "resolution": f"{self.settings.width}x{self.settings.height}",
+            "health": [issue.to_dict() for issue in self.state.health_snapshot()],
         }
-
-    def _try_reopen(self) -> None:
-        log.warning("camera stalled; trying to reopen it")
-        try:
-            if self._source is not None:
-                self._source.release()
-            self._source = self._open_source()
-        except CameraError as exc:
-            log.warning("reopen failed: %s", exc)
 
     def _show_preview(self, output: np.ndarray) -> bool:
         """Draw the local preview. Returns ``False`` if no window is possible."""
@@ -402,14 +676,25 @@ class StudioSession:
         if self._control is not None:
             self._control.stop()
             self._control = None
+        if self._reopener is not None:
+            self._reopener.close()  # bounded; releases a source it opened too late
         if self.pipeline is not None:
             self.pipeline.close()
-        for closer in (getattr(self._source, "release", None), self.sink.close):
-            if callable(closer):
-                try:
-                    closer()
-                except Exception as exc:  # pragma: no cover - teardown only
-                    log.debug("shutdown step failed: %s", exc)
+        elif self._detectors is not None:  # the pipeline was never built: close them here
+            for component in self._detectors:
+                closer = getattr(component, "close", None)
+                if callable(closer):
+                    try:
+                        closer()
+                    except Exception as exc:  # pragma: no cover - teardown only
+                        log.debug("detector close failed: %s", exc)
+        self._detectors = None
+        source, self._source = self._source, None
+        _release(source)
+        try:
+            self.sink.close()
+        except Exception as exc:  # pragma: no cover - teardown only
+            log.debug("sink close failed: %s", exc)
         if self.preview:
             with suppress(cv2.error):  # headless OpenCV builds have no windows
                 cv2.destroyAllWindows()

@@ -8,23 +8,42 @@ MediaPipe's ``ImageSegmenter`` and normalises its two output shapes
 Segmentation is optional: when the model or the runtime is missing, every
 consumer degrades to a sensible default (whole-frame blur, full-frame
 pixelation) instead of failing.
+
+A frame whose inference fails reuses the previous mask, so one hiccup does not
+flash the whole picture. That reuse is bounded: after
+:data:`STALE_MASK_MAX_FAILURES` consecutive failures, or once the last good mask
+is older than :data:`STALE_MASK_MAX_AGE` seconds, :meth:`SelfieSegmenter.process`
+returns ``None``. The background stage then fails closed (whole-frame blur), so a
+mask from where you *were* can never reveal the room where you *are*.
 """
 
 from __future__ import annotations
 
 import threading
+import time
 from contextlib import suppress
-from typing import Optional
+from typing import Callable, Optional
 
 import cv2
 import numpy as np
 
 from ..utils.logging import get_logger
-from .models import ensure_model
+from .models import ensure_model, last_download_error
 
-__all__ = ["SelfieSegmenter", "create_segmenter", "refine_mask"]
+__all__ = [
+    "STALE_MASK_MAX_AGE",
+    "STALE_MASK_MAX_FAILURES",
+    "SelfieSegmenter",
+    "create_segmenter",
+    "refine_mask",
+]
 
 log = get_logger("segmentation")
+
+#: Consecutive failed frames that may still reuse the last good mask (~1/6 s at 30 fps).
+STALE_MASK_MAX_FAILURES = 5
+#: Seconds after which the last good mask is too old to reuse, whatever the count.
+STALE_MASK_MAX_AGE = 0.5
 
 
 def refine_mask(
@@ -58,31 +77,55 @@ def refine_mask(
 
 
 class SelfieSegmenter:
-    """MediaPipe ``ImageSegmenter`` wrapper producing a person alpha mask."""
+    """MediaPipe ``ImageSegmenter`` wrapper producing a person alpha mask.
+
+    Attributes:
+        available: Whether inference can run at all.
+        reason: Why it cannot, in words (empty when available).
+        reason_code: The same as a stable code: ``runtime_unavailable``,
+            ``model_download_failed``, ``model_missing`` or ``init_failed``.
+        consecutive_failures: Frames in a row whose inference failed.
+        last_error: The most recent per-frame failure, for diagnostics.
+    """
 
     def __init__(
         self,
         auto_download: bool = True,
         model_key: str = "selfie_segmenter",
         feather: int = 9,
+        clock: Optional[Callable[[], float]] = None,
     ) -> None:
         self.available = False
         self.reason = ""
+        self.reason_code = ""
+        self.consecutive_failures = 0
+        self.last_error = ""
         self._segmenter = None
         self._lock = threading.Lock()
         self._feather = int(feather)
+        self._clock = clock or time.monotonic
         self._last_mask: Optional[np.ndarray] = None
+        self._last_mask_at = 0.0
+        self._expiry_logged = False
 
         try:
             from mediapipe.tasks.python import BaseOptions, vision
         except Exception as exc:  # pragma: no cover - environment dependent
             self.reason = f"MediaPipe Tasks API unavailable ({exc})"
+            self.reason_code = "runtime_unavailable"
             log.info("Segmentation disabled: %s", self.reason)
             return
 
         path = ensure_model(model_key, auto_download=auto_download)
         if path is None:
-            self.reason = f"model {model_key} is not cached"
+            error = last_download_error(model_key) if auto_download else None
+            if error:
+                summary = " ".join(line.strip() for line in error.splitlines() if line.strip())
+                self.reason = f"model {model_key} could not be downloaded: {summary}"
+                self.reason_code = "model_download_failed"
+            else:
+                self.reason = f"model {model_key} is not cached"
+                self.reason_code = "model_missing"
             log.info("Segmentation disabled: %s", self.reason)
             return
 
@@ -98,6 +141,7 @@ class SelfieSegmenter:
             log.info("Segmentation ready (%s)", model_key)
         except Exception as exc:  # pragma: no cover - environment dependent
             self.reason = str(exc)
+            self.reason_code = "init_failed"
             log.warning("Segmentation disabled: %s", exc)
 
     def process(self, frame_bgr: np.ndarray, timestamp_ms: int) -> Optional[np.ndarray]:
@@ -111,20 +155,50 @@ class SelfieSegmenter:
         with self._lock:
             try:
                 result = self._segmenter.segment_for_video(image, int(timestamp_ms))
-            except Exception as exc:  # pragma: no cover - runtime dependent
+            except Exception as exc:
                 log.debug("Segmentation frame failed: %s", exc)
-                return self._last_mask
+                return self._fallback(str(exc))
 
         mask = self._extract(result)
         if mask is None:
-            return self._last_mask
+            return self._fallback("no mask in the segmentation result")
 
         height, width = frame_bgr.shape[:2]
         if mask.shape[:2] != (height, width):
             mask = cv2.resize(mask, (width, height), interpolation=cv2.INTER_LINEAR)
         refined = refine_mask(mask, feather=self._feather)
         self._last_mask = refined
+        self._last_mask_at = self._clock()
+        if self._expiry_logged:
+            log.info("Segmentation recovered after %d failed frames", self.consecutive_failures)
+        self.consecutive_failures = 0
+        self._expiry_logged = False
         return refined
+
+    @property
+    def degraded(self) -> bool:
+        """``True`` while failures have outlasted the stale-mask budget (output is fail-closed)."""
+        if self.consecutive_failures == 0:
+            return False
+        return self._mask_expired()
+
+    def _mask_expired(self) -> bool:
+        return (
+            self._last_mask is None
+            or self.consecutive_failures > STALE_MASK_MAX_FAILURES
+            or (self._clock() - self._last_mask_at) > STALE_MASK_MAX_AGE
+        )
+
+    def _fallback(self, error: str) -> Optional[np.ndarray]:
+        """The mask to use for a failed frame: the last one while it is fresh, else ``None``."""
+        self.consecutive_failures += 1
+        self.last_error = error
+        if self._mask_expired():
+            if not self._expiry_logged:
+                self._expiry_logged = True
+                log.warning("Segmentation keeps failing (%s); hiding the whole background", error)
+            return None
+        return self._last_mask
 
     @staticmethod
     def _extract(result: object) -> Optional[np.ndarray]:

@@ -180,18 +180,57 @@ class VCamStatus:
         }
 
 
-def _loopback_devices() -> List[str]:
-    """``/dev/videoN`` devices that are v4l2loopback (Linux only)."""
+#: The ``card_label`` MirrorLab's documented ``modprobe`` command gives the device.
+DEFAULT_CARD_LABEL = "MirrorLab"
+#: Where Linux lists video devices.
+SYSFS_VIDEO4LINUX = Path("/sys/class/video4linux")
+_LOOPBACK_NAME_HINTS = ("loopback", "dummy", "virtual")
+_LOOPBACK_DRIVER = "v4l2loopback"
+
+
+def _is_loopback_driver(entry: Path) -> bool:
+    """Whether sysfs says ``entry`` is driven by v4l2loopback (whatever its name)."""
+    device = entry / "device"
+    try:
+        driver = device / "driver"
+        if driver.exists() and _LOOPBACK_DRIVER in driver.resolve().name.lower():
+            return True
+    except OSError:
+        pass
+    try:
+        uevent = (device / "uevent").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in uevent.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "DRIVER" and _LOOPBACK_DRIVER in value.strip().lower():
+            return True
+    return False
+
+
+def _loopback_devices(root: Optional[Path] = None, card_label: str = DEFAULT_CARD_LABEL) -> List[str]:
+    """``/dev/videoN`` devices that are v4l2loopback (Linux only).
+
+    A device counts when its name contains ``loopback``, ``dummy`` or ``virtual``,
+    when its name equals ``card_label`` (case-insensitive; the documented command
+    names it ``MirrorLab``), or when sysfs says its driver is v4l2loopback.
+
+    Args:
+        root: The ``video4linux`` sysfs directory. Tests pass a fake tree.
+        card_label: The label given to ``modprobe v4l2loopback card_label=...``.
+    """
     found: List[str] = []
-    root = Path("/sys/class/video4linux")
+    root = SYSFS_VIDEO4LINUX if root is None else Path(root)
     if not root.is_dir():
         return found
+    label = card_label.strip().lower()
     for entry in sorted(root.iterdir()):
         try:
             name = (entry / "name").read_text(encoding="utf-8", errors="replace").strip().lower()
         except OSError:
             continue
-        if "loopback" in name or "dummy" in name or "virtual" in name:
+        by_name = any(hint in name for hint in _LOOPBACK_NAME_HINTS) or (bool(label) and name == label)
+        if by_name or _is_loopback_driver(entry):
             found.append(f"/dev/{entry.name}")
     return found
 
@@ -209,8 +248,11 @@ def _obs_installed() -> bool:
     return shutil.which("obs") is not None
 
 
-def probe() -> VCamStatus:
-    """Check, without opening a device, whether a virtual camera can be published."""
+def probe(sysfs_root: Optional[Path] = None, card_label: str = DEFAULT_CARD_LABEL) -> VCamStatus:
+    """Check, without opening a device, whether a virtual camera can be published.
+
+    ``sysfs_root`` and ``card_label`` only matter on Linux; see :func:`_loopback_devices`.
+    """
     import importlib.util
 
     system = platform.system()
@@ -222,7 +264,7 @@ def probe() -> VCamStatus:
 
     if system == "Linux":
         status.backend = "v4l2loopback"
-        devices = _loopback_devices()
+        devices = _loopback_devices(sysfs_root, card_label)
         if devices:
             status.details.append("loopback device(s): " + ", ".join(devices))
         else:

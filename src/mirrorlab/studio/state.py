@@ -18,24 +18,56 @@ Action grammar (``name`` or ``name:argument``):
 ``snapshot``          ask the session to save a still
 ``noop``              do nothing (lets a gesture be explicitly unbound)
 ====================  ==========================================================
+
+The state also carries a **health snapshot**: a tuple of :class:`HealthIssue`
+records the session keeps current (segmentation unavailable or degraded, a
+failed model download, a lost camera, a virtual camera that is not ready,
+repeated pipeline errors). Health is not user state: it never changes
+:attr:`StudioState.changes` and no action can modify it. Readers call
+:meth:`StudioState.health_snapshot`, which returns an immutable tuple, so a GUI
+thread can poll it without ever seeing a half-updated list.
 """
 
 from __future__ import annotations
 
 import threading
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .reactions import REACTIONS
 from .settings import BACKGROUND_MODES, StudioSettings
 
-__all__ = ["ActionResult", "StudioState", "parse_action"]
+__all__ = ["ActionResult", "HealthIssue", "StudioState", "parse_action"]
 
 
 @dataclass(frozen=True)
 class ActionResult:
     ok: bool
     message: str
+
+
+#: Severities a :class:`HealthIssue` can carry, mildest first.
+HEALTH_SEVERITIES = ("info", "warning", "error")
+
+
+@dataclass(frozen=True)
+class HealthIssue:
+    """One thing that is wrong with the running studio, and how to fix it.
+
+    Attributes:
+        code: Stable machine identifier, e.g. ``camera_lost``. One issue per code.
+        severity: ``info``, ``warning`` or ``error``.
+        message: One human sentence saying what is wrong.
+        fix: What the user can do about it (may be empty).
+    """
+
+    code: str
+    severity: str
+    message: str
+    fix: str = ""
+
+    def to_dict(self) -> Dict[str, str]:
+        return {"code": self.code, "severity": self.severity, "message": self.message, "fix": self.fix}
 
 
 def parse_action(action: str) -> Tuple[str, str]:
@@ -68,6 +100,8 @@ class StudioState:
     pending_reactions: List[str] = field(default_factory=list)
     snapshot_requested: bool = False
     changes: int = 0
+    #: Current problems, oldest first; replaced as a whole under the lock (never mutated).
+    health: Tuple[HealthIssue, ...] = ()
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
 
     @classmethod
@@ -100,6 +134,33 @@ class StudioState:
                 "studio_light": self.studio_light,
                 "privacy": self.privacy,
             }
+
+    # ------------------------------------------------------------------ #
+    def health_snapshot(self) -> Tuple[HealthIssue, ...]:
+        """The current health issues. Immutable: safe to keep and compare."""
+        with self._lock:
+            return self.health
+
+    def report_issue(self, issue: HealthIssue) -> bool:
+        """Add ``issue``, replacing any issue with the same code. Returns ``True`` if it changed."""
+        with self._lock:
+            existing: Optional[HealthIssue] = next((i for i in self.health if i.code == issue.code), None)
+            if existing == issue:
+                return False
+            if existing is None:
+                self.health = (*self.health, issue)
+            else:
+                self.health = tuple(issue if i.code == issue.code else i for i in self.health)
+            return True
+
+    def clear_issue(self, code: str) -> bool:
+        """Remove the issue with ``code``. Returns ``True`` if there was one."""
+        with self._lock:
+            remaining = tuple(i for i in self.health if i.code != code)
+            if len(remaining) == len(self.health):
+                return False
+            self.health = remaining
+            return True
 
     def drain_reactions(self) -> List[str]:
         with self._lock:
