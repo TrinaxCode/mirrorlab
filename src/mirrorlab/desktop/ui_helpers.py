@@ -173,3 +173,13 @@ def build_gesture_chip(
     display = gesture_display(gesture, spanish=(lang == "es"))
     label = translate(lang, "hand.chip", gesture=display)
     return GestureChipState(visible=True, text=label, progress=progress)
+
+
+def should_fall_back_to_preview(error_kind: str, output_choice: str, already_fell_back: bool) -> bool:
+    """Whether a failed start should be retried as a preview-only session.
+
+    A missing or busy virtual camera (OBS not installed, extension not enabled) is the
+    most common first-run failure. Turning the camera on must still show the picture,
+    so the window retries once without the virtual camera and says why.
+    """
+    return error_kind == "output" and output_choice != "none" and not already_fell_back

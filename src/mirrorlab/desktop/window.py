@@ -55,6 +55,7 @@ from .ui_helpers import (
     format_image_name,
     load_thumbnail_ppm,
     resolve_cover_text_pref,
+    should_fall_back_to_preview,
     truncate_cover_input,
 )
 
@@ -149,6 +150,8 @@ class MirrorLabWindow:
         self._last_canvas_size: Tuple[int, int] = (0, 0)
         self._wanted = False  # the user asked for the camera to be on
         self._restart_pending = False
+        #: Set after a virtual-camera failure: run preview-only until the user changes the output.
+        self._output_fallback = False
         self._closing = False
         self._destroyed = False
         self._hidden = False
@@ -1218,7 +1221,8 @@ class MirrorLabWindow:
         self._last_applied_cover_text = None
         self._save_prefs()
         settings = self.build_settings()
-        sink_kind, sink_device = resolve_output_sink(self.output_var.get(), self.prefs.output_device)
+        output_choice = "none" if self._output_fallback else self.output_var.get()
+        sink_kind, sink_device = resolve_output_sink(output_choice, self.prefs.output_device)
         self._wanted = True
         self._last_sequence = -1
         self._photo = None
@@ -1441,6 +1445,7 @@ class MirrorLabWindow:
         self.restart_if_running()
 
     def _on_output_change(self) -> None:
+        self._output_fallback = False
         self.prefs.output = self.output_var.get()
         self._configure_output_device_choices()
         self._update_vcam_label()
@@ -1450,6 +1455,7 @@ class MirrorLabWindow:
     def _on_output_device_change(self, _event: object = None) -> None:
         index = self.output_device_box.current()
         if 0 <= index < len(self._output_options):
+            self._output_fallback = False
             self.prefs.output_device = self._output_options[index].key
             self._save_prefs()
             self.restart_if_running()
@@ -1593,6 +1599,13 @@ class MirrorLabWindow:
             self.start_camera()
             return
         if self._wanted:
+            if should_fall_back_to_preview(
+                self.runner.error_kind, self.output_var.get(), self._output_fallback
+            ):
+                self._output_fallback = True
+                self.start_camera()
+                self.show_toast(self.t("output.fallback"), seconds=12.0)
+                return
             self._wanted = False
             message = self.runner.error
             if message:

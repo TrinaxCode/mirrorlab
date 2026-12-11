@@ -1311,3 +1311,22 @@ class TestWindowCoverTextAndImageActions:
         # Calling clear_image when already empty is a no-op
         MirrorLabWindow.clear_image(stub)
         assert len(stub.restarts) == 1
+
+
+class TestPreviewFallback:
+    @pytest.mark.parametrize(
+        ("kind", "choice", "already", "expected"),
+        [
+            ("output", "vcam", False, True),
+            ("output", "native", False, True),
+            ("output", "none", False, False),
+            ("output", "vcam", True, False),
+            ("camera", "vcam", False, False),
+            ("unexpected", "vcam", False, False),
+            ("", "vcam", False, False),
+        ],
+    )
+    def test_only_a_first_output_failure_falls_back(self, kind, choice, already, expected):
+        from mirrorlab.desktop.ui_helpers import should_fall_back_to_preview
+
+        assert should_fall_back_to_preview(kind, choice, already) is expected
