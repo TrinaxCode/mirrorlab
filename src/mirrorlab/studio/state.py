@@ -16,6 +16,7 @@ Action grammar (``name`` or ``name:argument``):
 ``light``             toggle studio light (``light:on`` / ``light:off``)
 ``reaction:NAME``     float a reaction icon (``love`` ``thumbs_up`` ``ok`` ``star``)
 ``snapshot``          ask the session to save a still
+``text:<message>``    change the label on the privacy cover (case is kept; max 80 characters)
 ``noop``              do nothing (lets a gesture be explicitly unbound)
 ====================  ==========================================================
 
@@ -35,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from .reactions import REACTIONS
-from .settings import BACKGROUND_MODES, StudioSettings
+from .settings import BACKGROUND_MODES, MAX_COVER_TEXT, StudioSettings
 
 __all__ = ["ActionResult", "HealthIssue", "StudioState", "parse_action"]
 
@@ -95,6 +96,8 @@ class StudioState:
     auto_frame: bool = False
     studio_light: bool = False
     privacy: bool = False
+    #: Label on the privacy cover. ``None`` means "use the setting"; ``""`` is a cover with no text.
+    cover_text: Optional[str] = None
     #: Whether ``replace`` is usable (an image was supplied and loaded).
     has_replace_image: bool = False
     pending_reactions: List[str] = field(default_factory=list)
@@ -116,6 +119,7 @@ class StudioState:
             auto_frame=settings.auto_frame,
             studio_light=settings.studio_light,
             privacy=settings.privacy_on_start,
+            cover_text=settings.away_text,
             has_replace_image=has_replace_image,
         )
 
@@ -133,6 +137,7 @@ class StudioState:
                 "auto_frame": self.auto_frame,
                 "studio_light": self.studio_light,
                 "privacy": self.privacy,
+                "cover_text": self.cover_text,
             }
 
     # ------------------------------------------------------------------ #
@@ -176,13 +181,15 @@ class StudioState:
     def apply_action(self, action: str) -> ActionResult:
         """Apply one action. Never raises: bad input returns ``ok=False`` with a reason."""
         name, argument = parse_action(action)
+        # ``parse_action`` lower-cases the argument; free text must keep its case.
+        raw_argument = action.strip().partition(":")[2].strip()
         with self._lock:
-            result = self._apply(name, argument)
+            result = self._apply(name, argument, raw_argument)
             if result.ok and name != "noop":
                 self.changes += 1
             return result
 
-    def _apply(self, name: str, argument: str) -> ActionResult:
+    def _apply(self, name: str, argument: str, raw_argument: str = "") -> ActionResult:
         if name == "noop":
             return ActionResult(True, "no action")
 
@@ -192,6 +199,13 @@ class StudioState:
                 return ActionResult(False, f"privacy takes 'on' or 'off', not {argument!r}")
             self.privacy = value
             return ActionResult(True, "privacy shutter " + ("closed" if value else "open"))
+
+        if name == "text":
+            text = " ".join("".join(ch for ch in raw_argument if ch.isprintable() or ch.isspace()).split())
+            if len(text) > MAX_COVER_TEXT:
+                return ActionResult(False, f"text must be at most {MAX_COVER_TEXT} characters")
+            self.cover_text = text
+            return ActionResult(True, f"cover text: {text!r}" if text else "cover text cleared")
 
         if name == "background":
             if argument not in BACKGROUND_MODES:

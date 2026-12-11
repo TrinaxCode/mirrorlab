@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from ..config import _xdg_config_home
-from ..studio.settings import BACKGROUND_MODES
+from ..studio.settings import BACKGROUND_MODES, MAX_COVER_TEXT
 from .strings import LANGUAGES
 
 __all__ = ["DEFAULT_HOTKEYS", "OUTPUTS", "PREFS_FILENAME", "DesktopPrefs", "prefs_path"]
@@ -42,6 +42,8 @@ class DesktopPrefs:
     preset: str = ""
     background: str = "blur"
     background_image: str = ""
+    #: Label on the privacy cover. Empty means "use the built-in text for the language".
+    cover_text: str = ""
     auto_frame: bool = True
     studio_light: bool = True
     gesture_control: bool = True
@@ -82,6 +84,8 @@ class DesktopPrefs:
             prefs.language = ""
         if prefs.background not in BACKGROUND_MODES:
             prefs.background = "blur"
+        if len(prefs.cover_text) > MAX_COVER_TEXT:
+            prefs.cover_text = ""
         if prefs.output not in OUTPUTS:
             prefs.output = "vcam"
         if prefs.background == "replace" and not prefs.background_image:

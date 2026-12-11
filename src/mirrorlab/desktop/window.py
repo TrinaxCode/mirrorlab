@@ -895,6 +895,8 @@ class MirrorLabWindow:
         }
         if self.prefs.background_image:
             controls["background_image"] = self.prefs.background_image
+        if self.prefs.cover_text:
+            controls["away_text"] = self.prefs.cover_text
         settings, error = resolve_studio_settings(
             controls,
             preset=self.prefs.preset,
