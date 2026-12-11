@@ -47,7 +47,7 @@ def make_hand(
     extended: tuple[str, ...] = (),
     thumb_extended: bool = False,
     thumb_across: bool = False,
-    handedness: str = "Right",
+    handedness: str = "Left",
     spread: float = 1.0,
 ) -> HandObservation:
     """Build a plausible 21-point hand in normalized coordinates.
@@ -57,6 +57,8 @@ def make_hand(
         thumb_extended: whether the thumb swings away from the palm.
         thumb_across: tuck the thumb across the palm (a true fist).
         spread: horizontal fan-out multiplier for the extended fingers.
+        handedness: with this layout (thumb on the left of the image) a "Left"
+            hand shows its palm to the camera; "Right" shows the back of the hand.
     """
     points = np.zeros((21, 3), dtype=np.float64)
     points[0] = [0.50, 0.92, 0.0]  # wrist
@@ -380,3 +382,32 @@ def test_tracker_resets_on_hand_loss():
     assert tracker.update(None, timestamp=0.1) is None
     # A fresh trajectory must be required after a gap.
     assert tracker.update((0.9, 0.5), timestamp=0.2) is None
+
+
+def test_the_back_of_a_flat_hand_is_not_an_open_palm():
+    """A hand resting palm-down on the desk must not toggle privacy on its own."""
+    facing = make_hand(extended=("index", "middle", "ring", "pinky"), thumb_extended=True)
+    back = make_hand(extended=("index", "middle", "ring", "pinky"), thumb_extended=True, handedness="Right")
+    assert classify_gesture(facing).name == "open_palm"
+    assert classify_gesture(back).name != "open_palm"
+
+
+@pytest.mark.skipif(not (ASSETS / "ily_hand.jpg").exists(), reason="sample image missing")
+def test_a_real_hand_resting_on_the_desk_is_not_an_open_palm():
+    cv2 = pytest.importorskip("cv2")
+    from mirrorlab.config import Config
+    from mirrorlab.detectors.engine import PerceptionEngine
+
+    image = cv2.imread(str(ASSETS / "ily_hand.jpg"))
+    engine = PerceptionEngine(Config().with_overrides(enable_hands=True, max_faces=1))
+    if not engine.hand_available:
+        pytest.skip("hand model unavailable")
+    try:
+        result = None
+        for index in range(4):
+            result = engine.process(image, index, index * 100)
+    finally:
+        engine.close()
+    assert result is not None and len(result.hands) == 2
+    resting = max(result.hands, key=lambda hand: float(np.asarray(hand.landmarks)[0][1]))
+    assert classify_gesture(resting).name != "open_palm"

@@ -487,6 +487,10 @@ def _match_open_palm(pose: HandPose) -> float:
         return 0.0
     if pose.thumb_tucked:
         return 0.0
+    # A "stop" palm faces the camera. A hand resting palm-down on the desk shows
+    # its back and must not toggle privacy on its own.
+    if not pose.palm_facing_camera:
+        return 0.0
     spread = clamp((pose.spread - 0.55) / 0.55, 0.0, 1.0)
     # All five fingers up is unambiguous: it must outscore the partial credit a
     # counting pattern such as "eight" (four of its five fingers right) earns.

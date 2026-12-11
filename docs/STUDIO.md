@@ -195,7 +195,7 @@ Default bindings:
 
 | Gesture | Action | Hold | Why this pose |
 | --- | --- | --- | --- |
-| Open palm | `privacy` (toggle) | 1.6 s | A flat palm is a natural "stop"; the long hold is because people show their palm by accident while talking. |
+| Open palm | `privacy` (toggle) | 1.6 s | A flat palm is a natural "stop"; the long hold is because people show their palm by accident while talking. Only a palm facing the camera counts, never the back of a hand resting on the desk. |
 | Peace sign | `background_next` | 1.0 s | Cycles the usable backgrounds. |
 | Thumbs up | `reaction:thumbs_up` | 0.6 s | |
 | I-love-you | `reaction:love` | 0.6 s | The thumb counts as out when it sticks past the index knuckle, even if it looks short to the camera. |

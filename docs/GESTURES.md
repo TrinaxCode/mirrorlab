@@ -128,7 +128,7 @@ unrecognised". `GestureMatch.scores` carries the full table, sorted descending.
 
 | Emoji | Name | Español | English | Threshold | Exact rule | Demo |
 | --- | --- | --- | --- | --- | --- | --- |
-| 🖐️ | `open_palm` | Palma abierta | Open palm | 0.60 | `extended_count >= 5`, then `0.65 + 0.35·clamp((spread − 0.55)/0.55)`. Requires all five fingers extended and rewards a wide spread. | Spread your hand wide at the camera to reset the state. |
+| 🖐️ | `open_palm` | Palma abierta | Open palm | 0.60 | Index to pinky extended, the thumb not tucked across the palm, and the palm facing the camera (the back of a hand resting on the desk never counts). Scores `base + (1 − base)·clamp((spread − 0.55)/0.55)`, with `base = 0.85` when the thumb is out too and `0.65` otherwise, so a five-finger palm beats partial counting matches. | Spread your hand wide at the camera to reset the state. |
 | ✊ | `fist` | Puño | Fist | 0.55 | `extended_count == 0`, then `0.55 + 0.45·confidence(all five fingers folded)`. | Close your hand to freeze the frame. |
 | ☝️ | `pointing` | Señalando | Pointing | 0.75 | `_pattern(["index"], ["middle","ring","pinky"])` — index extended, three folded. Thumb is ignored. | Point to turn on air-draw, then draw in the air. |
 | ✌️ | `peace` | Victoria | Peace | 0.70 | `_pattern(["index","middle"], ["ring","pinky"])` — a 4-finger pattern, thumb ignored. | Flash a peace sign to cycle to the next filter. |
