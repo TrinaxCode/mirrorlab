@@ -108,6 +108,25 @@ class TestState:
         assert state.privacy  # explicit 'on' is idempotent, not a toggle
         assert not state.apply_action("privacy:maybe").ok
 
+    def test_cover_text_keeps_case_and_is_sanitised(self):
+        state = StudioState()
+        assert state.cover_text is None
+        assert state.apply_action("text:  Vuelvo   ENSEGUIDA\tYa ").ok
+        assert state.cover_text == "Vuelvo ENSEGUIDA Ya"
+        assert state.snapshot()["cover_text"] == "Vuelvo ENSEGUIDA Ya"
+        assert state.apply_action("text: Lunch: back at 2").ok and state.cover_text == "Lunch: back at 2"
+        assert state.apply_action("text").ok and state.cover_text == ""
+
+    def test_cover_text_rejects_overlong_input_and_keeps_the_old_one(self):
+        state = StudioState()
+        state.apply_action("text:hello")
+        assert not state.apply_action("text:" + "x" * 81).ok
+        assert state.cover_text == "hello"
+
+    def test_cover_text_starts_from_the_settings(self):
+        state = StudioState.from_settings(StudioSettings(away_text="Back soon"))
+        assert state.cover_text == "Back soon"
+
     def test_background_validation(self):
         state = StudioState()
         assert state.apply_action("background:blur").ok and state.background == "blur"
@@ -423,6 +442,19 @@ class TestPrivacy:
     def test_card_renders_independently_of_any_frame(self):
         card = render_card((320, 180), "Be right back")
         assert card.shape == (180, 320, 3) and card.max() > card.min()
+
+    def test_card_draws_accented_text_instead_of_question_marks(self):
+        plain = render_card((320, 180), "")
+        card = render_card((320, 180), "Vuelvo enseguida, ¡hasta pronto! ñ á é")
+        assert card.shape == plain.shape
+        assert (card.astype(int) - plain.astype(int)).max() > 100  # text pixels, not a blank card
+
+    def test_card_text_can_change_without_a_new_shutter(self):
+        shutter = PrivacyShutter(text="one")
+        frame = np.zeros((90, 160, 3), dtype=np.uint8)
+        first = shutter.cover(frame).copy()
+        shutter.set_text("two")
+        assert shutter.text == "two" and not np.array_equal(first, shutter.cover(frame))
 
     def test_card_shrinks_long_text_to_fit(self):
         assert render_card((200, 100), "x" * 80).shape == (100, 200, 3)

@@ -14,7 +14,10 @@ acceptable, so its contract is strict:
 
 from __future__ import annotations
 
-from typing import Optional, Tuple
+import os
+import unicodedata
+from functools import lru_cache
+from typing import Any, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -24,23 +27,94 @@ from .background import blur_background
 __all__ = ["AwayDetector", "PrivacyShutter", "render_card"]
 
 
+_FONT_CANDIDATES = (
+    "/System/Library/Fonts/Helvetica.ttc",
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "C:/Windows/Fonts/segoeui.ttf",
+    "C:/Windows/Fonts/arial.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+)
+_TEXT_COLOUR = (214, 214, 220)
+
+
+@lru_cache(maxsize=8)
+def _unicode_font(size: int) -> Any:
+    """A TrueType font that can draw accents and non-Latin text, or ``None``."""
+    try:
+        from PIL import ImageFont
+    except Exception:
+        return None
+    for path in _FONT_CANDIDATES:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except Exception:
+                continue
+    return None
+
+
+def _ascii_fold(text: str) -> str:
+    """``text`` without accents, for the built-in OpenCV font that only draws ASCII."""
+    folded = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode("ascii")
+    return folded or "..."
+
+
+def _draw_unicode(card: np.ndarray, text: str) -> bool:
+    """Draw ``text`` centred with Pillow. Returns ``False`` when that is not possible."""
+    try:
+        from PIL import Image, ImageDraw
+    except Exception:
+        return False
+    height, width = card.shape[:2]
+    size = max(18, width // 16)
+    font = _unicode_font(size)
+    if font is None:
+        return False
+    canvas = Image.fromarray(cv2.cvtColor(card, cv2.COLOR_BGR2RGB))
+    draw = ImageDraw.Draw(canvas)
+    left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    text_width = right - left
+    if text_width > width * 0.9:
+        font = _unicode_font(max(12, int(size * (width * 0.9) / text_width)))
+        if font is None:
+            return False
+        left, top, right, bottom = draw.textbbox((0, 0), text, font=font)
+    x = (width - (right - left)) // 2 - left
+    y = (height - (bottom - top)) // 2 - top
+    draw.text((x, y), text, font=font, fill=(_TEXT_COLOUR[2], _TEXT_COLOUR[1], _TEXT_COLOUR[0]))
+    card[:] = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
+    return True
+
+
 def render_card(size: Tuple[int, int], text: str) -> np.ndarray:
-    """A calm dark card with centred text, built independently of any camera frame."""
+    """A calm dark card with centred text, built independently of any camera frame.
+
+    Accents and non-Latin scripts are drawn with Pillow when it and a system font
+    are available; otherwise the text is folded to plain ASCII so it never shows
+    as a row of question marks.
+    """
     width, height = size
     ramp = np.linspace(38, 22, height, dtype=np.float32).reshape(height, 1)
     base = np.repeat(ramp, width, axis=1).astype(np.uint8)
     card = cv2.merge([base, base, np.clip(base.astype(np.int16) + 4, 0, 255).astype(np.uint8)])
-    if text:
-        font = cv2.FONT_HERSHEY_SIMPLEX
-        scale = max(0.6, width / 900.0)
-        thickness = max(1, round(scale * 1.6))
+    if not text:
+        return card
+    if not text.isascii() and _draw_unicode(card, text):
+        return card
+    text = _ascii_fold(text) if not text.isascii() else text
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    scale = max(0.6, width / 900.0)
+    thickness = max(1, round(scale * 1.6))
+    (tw, th), _ = cv2.getTextSize(text, font, scale, thickness)
+    # Shrink long text to fit rather than clip it.
+    if tw > width * 0.9:
+        scale *= (width * 0.9) / tw
         (tw, th), _ = cv2.getTextSize(text, font, scale, thickness)
-        # Shrink long text to fit rather than clip it.
-        if tw > width * 0.9:
-            scale *= (width * 0.9) / tw
-            (tw, th), _ = cv2.getTextSize(text, font, scale, thickness)
-        origin = ((width - tw) // 2, (height + th) // 2)
-        cv2.putText(card, text, origin, font, scale, (214, 214, 220), thickness, cv2.LINE_AA)
+    origin = ((width - tw) // 2, (height + th) // 2)
+    cv2.putText(card, text, origin, font, scale, _TEXT_COLOUR, thickness, cv2.LINE_AA)
     return card
 
 
@@ -63,6 +137,12 @@ class PrivacyShutter:
         self._card: Optional[np.ndarray] = None
 
     # ------------------------------------------------------------------ #
+    def set_text(self, text: str) -> None:
+        """Change the label drawn on the ``card`` cover; the card is redrawn on next use."""
+        if text != self.text:
+            self.text = text
+            self._card = None
+
     def set_closed(self, closed: bool) -> None:
         self.closed = bool(closed)
 

@@ -591,6 +591,7 @@ class TestSessionHealth:
         assert session.state.health_snapshot() == ()
         status = session._status()
         assert status["health"] == []
+        assert status["gesture"] == "" and status["gesture_progress"] == 0.0
 
 
 # --------------------------------------------------------------------------- #

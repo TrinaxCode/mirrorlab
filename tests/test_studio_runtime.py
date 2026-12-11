@@ -211,6 +211,17 @@ class TestPipeline:
         other = pipeline.process(np.full((H, W, 3), 255, np.uint8), now=2.0).output
         assert np.array_equal(out, other)
 
+    def test_cover_text_changed_while_running_reaches_the_cover(self):
+        pipeline = StudioPipeline(make_settings(gesture_control=False, away_text="First"))
+        frame = scene()
+        pipeline.state.apply_action("privacy:on")
+        for step in range(30):
+            first = pipeline.process(frame, now=step * 0.05).output
+        pipeline.state.apply_action("text:Lunch break")
+        second = pipeline.process(frame, now=2.0).output
+        assert pipeline.shutter.text == "Lunch break"
+        assert not np.array_equal(first, second)
+
     def test_covered_frames_skip_the_expensive_stages(self):
         segmenter = FakeSegmenter()
         calls = []

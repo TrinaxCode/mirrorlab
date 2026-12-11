@@ -7,6 +7,8 @@ assert the classifier agrees. No camera, no MediaPipe, no flakiness.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -36,6 +38,9 @@ CHAINS = {
 }
 #: Horizontal position of each finger's knuckle column.
 COLUMNS = {"index": 0.44, "middle": 0.50, "ring": 0.56, "pinky": 0.62}
+
+
+ASSETS = Path(__file__).parent / "assets"
 
 
 def make_hand(
@@ -115,7 +120,8 @@ def test_pose_reports_spread():
         (("index",), False, "pointing"),
         (("index", "middle"), False, "peace"),
         (("index", "middle", "ring"), False, "three"),
-        (("index", "middle", "ring", "pinky"), False, "four"),
+        # A palm with the thumb resting against the hand is still an open palm.
+        (("index", "middle", "ring", "pinky"), False, "open_palm"),
         (("index", "pinky"), False, "rock"),
         (("index", "middle", "ring", "pinky"), True, "open_palm"),
     ],
@@ -126,6 +132,37 @@ def test_static_gestures(extended, thumb, expected):
     assert match.name == expected, f"got {match.name} (scores={list(match.scores)[:4]})"
     assert match.score > 0
     assert match.definition is not None
+
+
+def test_four_needs_the_thumb_tucked_across_the_palm():
+    fingers = ("index", "middle", "ring", "pinky")
+    assert classify_gesture(make_hand(extended=fingers, thumb_across=True)).name == "four"
+    assert classify_gesture(make_hand(extended=fingers)).name == "open_palm"
+
+
+@pytest.mark.skipif(not (ASSETS / "woman_hands.jpg").exists(), reason="sample image missing")
+def test_real_open_palms_with_the_thumb_alongside_are_recognised():
+    """Two real, flat palms (the thumb resting next to the index) must read as open_palm.
+
+    They used to read as ``four``/``none`` because the thumb was required to swing
+    away from the palm, so the palm gesture never fired for a natural "stop" hand.
+    """
+    cv2 = pytest.importorskip("cv2")
+    from mirrorlab.config import Config
+    from mirrorlab.detectors.engine import PerceptionEngine
+
+    image = cv2.imread(str(ASSETS / "woman_hands.jpg"))
+    engine = PerceptionEngine(Config().with_overrides(enable_hands=True, max_faces=1))
+    if not engine.hand_available:
+        pytest.skip("hand model unavailable")
+    try:
+        result = None
+        for index in range(4):
+            result = engine.process(image, index, index * 100)
+    finally:
+        engine.close()
+    assert result is not None and len(result.hands) == 2
+    assert [classify_gesture(hand).name for hand in result.hands] == ["open_palm", "open_palm"]
 
 
 def test_thumbs_up_and_down_are_distinguished_by_direction():

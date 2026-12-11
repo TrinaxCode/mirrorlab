@@ -25,6 +25,7 @@ from ..config import _read_yaml, _xdg_config_home
 
 __all__ = [
     "BACKGROUND_MODES",
+    "MAX_COVER_TEXT",
     "PRIVACY_MODES",
     "PROFILES",
     "SEGMENTATION_MODELS",
@@ -36,6 +37,9 @@ __all__ = [
 BACKGROUND_MODES = ("off", "blur", "replace", "green", "black")
 PRIVACY_MODES = ("card", "black", "blur")
 SEGMENTATION_MODELS = ("selfie", "multiclass")
+
+#: Longest label allowed on the privacy cover, in characters.
+MAX_COVER_TEXT = 80
 
 SETTINGS_FILENAMES = ("studio.json", "studio.yaml", "studio.yml")
 
@@ -177,8 +181,8 @@ class StudioSettings:
             )
         if self.away_after < 0:
             problems.append("away_after must be >= 0")
-        if len(self.away_text) > 80:
-            problems.append("away_text must be at most 80 characters")
+        if len(self.away_text) > MAX_COVER_TEXT:
+            problems.append(f"away_text must be at most {MAX_COVER_TEXT} characters")
 
         for gesture, seconds in self.dwell.items():
             if not 0.0 <= float(seconds) <= 10.0:

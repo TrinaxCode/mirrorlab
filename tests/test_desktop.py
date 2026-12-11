@@ -67,6 +67,13 @@ class TestPrefs:
         assert prefs.save(path)
         assert DesktopPrefs.load(path) == prefs
 
+    def test_cover_text_round_trips_and_overlong_text_is_dropped(self, tmp_path):
+        path = tmp_path / "desktop.json"
+        assert DesktopPrefs(cover_text="Back at 2 pm").save(path)
+        assert DesktopPrefs.load(path).cover_text == "Back at 2 pm"
+        path.write_text(json.dumps({"cover_text": "x" * 500}), encoding="utf-8")
+        assert DesktopPrefs.load(path).cover_text == ""
+
     def test_missing_file_means_defaults(self, tmp_path):
         assert DesktopPrefs.load(tmp_path / "nope.json") == DesktopPrefs()
 

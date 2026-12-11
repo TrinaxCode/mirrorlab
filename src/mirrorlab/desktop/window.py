@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple
 
 from ..camera import camera_names
-from ..studio.settings import StudioSettings
+from ..studio.settings import MAX_COVER_TEXT, StudioSettings
 from ..studio.state import HealthIssue
 from ..studio.vcam import VCamStatus, probe
 from ..version import __version__
@@ -46,6 +46,22 @@ from .prefs import DesktopPrefs
 from .runner import StudioRunner
 from .strings import detect_language, translate
 from .tray import TrayController
+from .ui_helpers import (
+    COVER_TEXT_DEBOUNCE_MS,
+    GESTURE_BAR_WIDTH,
+    SWITCH_SIZE,
+    THUMBNAIL_SIZE,
+    TILE_SIZE,
+    build_gesture_chip,
+    format_cover_counter,
+    format_image_name,
+    load_thumbnail_ppm,
+    resolve_cover_text_pref,
+    should_fall_back_to_preview,
+    switch_geometry,
+    tile_palette,
+    truncate_cover_input,
+)
 
 if TYPE_CHECKING:
     import tkinter as tk
@@ -60,6 +76,10 @@ WEB_URL = "https://mirrorlabapp.web.app"
 BG = "#0f1214"
 PANEL = "#161a1d"
 RAISED = "#1d2226"
+BUTTON_BG = "#252b31"
+BUTTON_ACTIVE = "#303840"
+DISABLED_BG = "#181c20"
+DISABLED_INK = "#5d666d"
 LINE = "#2a3036"
 INK = "#e8ebe6"
 SOFT = "#8e979e"
@@ -69,9 +89,11 @@ SIGNAL = "#86efc0"
 
 PREVIEW_INTERVAL_MS = 33
 STATUS_INTERVAL_MS = 150
-PANEL_WIDTH = 380
+PANEL_WIDTH = 408
 BACKGROUNDS = ("off", "blur", "replace", "green", "black")
 REACTIONS = ("thumbs_up", "love", "ok", "star")
+REACTION_ICONS = {"thumbs_up": "\U0001f44d", "love": "\u2764", "ok": "\U0001f44c", "star": "\u2b50"}
+TAB_KEYS = ("look", "privacy", "output")
 
 #: Alias exposed for tests verifying non-blocking shutdown.
 _shutdown_async = shutdown_runner_async
@@ -134,6 +156,8 @@ class MirrorLabWindow:
         self._last_canvas_size: Tuple[int, int] = (0, 0)
         self._wanted = False  # the user asked for the camera to be on
         self._restart_pending = False
+        #: Set after a virtual-camera failure: run preview-only until the user changes the output.
+        self._output_fallback = False
         self._closing = False
         self._destroyed = False
         self._hidden = False
@@ -148,6 +172,12 @@ class MirrorLabWindow:
         self._toast_job: Optional[str] = None
         self._preview_job: Optional[str] = None
         self._status_job: Optional[str] = None
+        self._cover_text_job: Optional[str] = None
+        self._updating_cover_text = False
+        self._last_applied_cover_text: Optional[str] = None
+        self._thumb_path = ""
+        self._thumb_photo: Optional[Any] = None
+        self._gesture_chip_visible = False
         self._probing_devices = False
 
         tk_mod = self._tk
@@ -156,6 +186,7 @@ class MirrorLabWindow:
         self.frame_var = tk_mod.BooleanVar(value=self.prefs.auto_frame)
         self.light_var = tk_mod.BooleanVar(value=self.prefs.studio_light)
         self.gesture_var = tk_mod.BooleanVar(value=self.prefs.gesture_control)
+        self.cover_text_var = tk_mod.StringVar(value=self.prefs.cover_text or self.t("privacy.away"))
         self.output_var = tk_mod.StringVar(value=self.prefs.output)
         self.output_device_var = tk_mod.StringVar()
         self.camera_var = tk_mod.StringVar()
@@ -183,6 +214,9 @@ class MirrorLabWindow:
         self._configure_root()
         self._build_styles()
         self._build_layout()
+        self.cover_text_var.trace_add("write", self._on_cover_text_write)
+        self._update_cover_text_ui(self.cover_text_var.get())
+        self._refresh_thumbnail(self.prefs.background_image, force=True)
         self._configure_preset_choices()
         self._apply_language()
         self._bind_keys()
@@ -219,10 +253,23 @@ class MirrorLabWindow:
         for setter, key, values in self._texts:
             setter(self.t(key, **values))
         self.root.title(self.t("app.title"))
+        if not self.prefs.cover_text:
+            default = self.t("privacy.away")
+            self._updating_cover_text = True
+            try:
+                self.cover_text_var.set(default)
+            finally:
+                self._updating_cover_text = False
+            if self.runner.running:
+                result = self.runner.apply(f"text:{default}")
+                if result.ok:
+                    self._last_applied_cover_text = default
+        self._update_cover_text_ui(self.cover_text_var.get())
         self._configure_preset_choices(notify_error=False)
         self._configure_camera_choices()
         self._configure_output_device_choices()
         self._update_vcam_label()
+        self._update_image_label()
         self._refresh_health(force=True)
         self._refresh_status()
         self._tray.refresh_menu()
@@ -233,8 +280,8 @@ class MirrorLabWindow:
     def _configure_root(self) -> None:
         self.root.title(self.t("app.title"))
         self.root.configure(background=BG)
-        self.root.minsize(940, 640)
-        self.root.geometry("1140x720")
+        self.root.minsize(1020, 700)
+        self.root.geometry("1240x780")
         icon = _icon_path()
         if icon is not None:
             try:
@@ -249,78 +296,187 @@ class MirrorLabWindow:
         base = ("TkDefaultFont", 10)
         style.configure(".", background=PANEL, foreground=INK, font=base, borderwidth=0, focuscolor=TALLY)
         style.configure("TFrame", background=PANEL)
+        style.configure("Tab.TFrame", background=PANEL)
+        style.configure("Card.TFrame", background=RAISED)
+        style.configure("PreviewCard.TFrame", background=BG)
         style.configure("Screen.TFrame", background=BG)
         style.configure("Health.TFrame", background=RAISED)
+
         style.configure("TLabel", background=PANEL, foreground=INK)
-        style.configure("Soft.TLabel", foreground=SOFT)
-        style.configure("Section.TLabel", foreground=SOFT, font=("TkDefaultFont", 8, "bold"))
-        style.configure("Title.TLabel", font=("TkDefaultFont", 17, "bold"))
+        style.configure("Soft.TLabel", background=PANEL, foreground=SOFT)
+        style.configure(
+            "Section.TLabel", background=PANEL, foreground=SOFT, font=("TkDefaultFont", 9, "bold")
+        )
+        style.configure("Card.TLabel", background=RAISED, foreground=INK)
+        style.configure(
+            "RowTitle.TLabel", background=RAISED, foreground=INK, font=("TkDefaultFont", 10, "bold")
+        )
+        style.configure("RowHint.TLabel", background=RAISED, foreground=SOFT, font=("TkDefaultFont", 9))
+        style.configure("Pill.TLabel", background=RAISED, foreground=INK, font=("TkDefaultFont", 10, "bold"))
+        style.configure("Hint.TLabel", background=RAISED, foreground=SOFT, font=("TkDefaultFont", 9))
+        style.configure("CardSoft.TLabel", background=RAISED, foreground=SOFT)
+        style.configure(
+            "CardSection.TLabel", background=RAISED, foreground=SOFT, font=("TkDefaultFont", 9, "bold")
+        )
+        style.configure(
+            "CardLink.TLabel", background=RAISED, foreground=TALLY, font=("TkDefaultFont", 9, "underline")
+        )
+        style.configure("Counter.TLabel", background=RAISED, foreground=SOFT, font=("TkDefaultFont", 9))
+        style.configure("Chip.TLabel", background=RAISED, foreground=INK, font=("TkDefaultFont", 9, "bold"))
+        style.configure(
+            "PreviewText.TLabel", background=BG, foreground=INK, font=("TkDefaultFont", 10, "bold")
+        )
+        style.configure("PreviewMeta.TLabel", background=BG, foreground=SOFT, font=("TkDefaultFont", 8))
+        style.configure("Title.TLabel", background=PANEL, foreground=INK, font=("TkDefaultFont", 18, "bold"))
         style.configure("Screen.TLabel", background=BG, foreground=INK)
         style.configure("ScreenSoft.TLabel", background=BG, foreground=SOFT)
         style.configure("Health.TLabel", background=RAISED, foreground=INK, font=("TkDefaultFont", 9))
         style.configure(
             "HealthLink.TLabel", background=RAISED, foreground=TALLY, font=("TkDefaultFont", 9, "underline")
         )
-        style.configure("Link.TLabel", foreground=SOFT, font=("TkDefaultFont", 9, "underline"))
-        style.configure("Tray.TCheckbutton", background=PANEL, foreground=SOFT, font=("TkDefaultFont", 9))
-        style.map("Tray.TCheckbutton", background=[("active", PANEL)], foreground=[("active", INK)])
+        style.configure(
+            "Link.TLabel", background=PANEL, foreground=SOFT, font=("TkDefaultFont", 9, "underline")
+        )
+        style.configure("Tray.TCheckbutton", background=RAISED, foreground=INK, font=("TkDefaultFont", 9))
+        style.map(
+            "Tray.TCheckbutton",
+            background=[("active", RAISED), ("disabled", RAISED)],
+            foreground=[("disabled", DISABLED_INK), ("active", INK)],
+        )
+
+        style.configure("TabTrack.TFrame", background=BG)
+        style.configure(
+            "Tab.Toolbutton",
+            background=BG,
+            foreground=SOFT,
+            font=("TkDefaultFont", 10, "bold"),
+            padding=(8, 9),
+            anchor="center",
+            relief="flat",
+        )
+        style.map(
+            "Tab.Toolbutton",
+            background=[("selected", BUTTON_ACTIVE), ("active", BUTTON_BG)],
+            foreground=[("selected", INK), ("active", INK)],
+        )
 
         style.configure(
             "Primary.TButton",
             background=TALLY,
             foreground=ON_TALLY,
             font=("TkDefaultFont", 11, "bold"),
-            padding=(14, 10),
+            padding=(14, 11),
             relief="flat",
         )
         style.map(
             "Primary.TButton",
             background=[("disabled", LINE), ("active", "#ff7455")],
-            foreground=[("disabled", SOFT)],
+            foreground=[("disabled", DISABLED_INK)],
         )
         style.configure(
             "Stop.TButton",
-            background=RAISED,
+            background=PANEL,
             foreground=INK,
             font=("TkDefaultFont", 11, "bold"),
             padding=(14, 10),
+            relief="solid",
+            borderwidth=1,
+            bordercolor=BUTTON_ACTIVE,
+            lightcolor=PANEL,
+            darkcolor=PANEL,
         )
-        style.map("Stop.TButton", background=[("active", LINE)])
-        style.configure("Quiet.TButton", background=RAISED, foreground=INK, padding=(10, 6), relief="flat")
+        style.map(
+            "Stop.TButton",
+            background=[("disabled", PANEL), ("active", BUTTON_BG)],
+            foreground=[("disabled", DISABLED_INK)],
+            bordercolor=[("disabled", LINE), ("active", SOFT)],
+        )
+        style.configure(
+            "Shutter.TButton",
+            background=BUTTON_BG,
+            foreground=INK,
+            font=("TkDefaultFont", 11, "bold"),
+            padding=(14, 12),
+            relief="flat",
+        )
+        style.map(
+            "Shutter.TButton",
+            background=[("disabled", DISABLED_BG), ("active", BUTTON_ACTIVE)],
+            foreground=[("disabled", DISABLED_INK)],
+        )
+        style.configure(
+            "Reaction.TButton",
+            background=BUTTON_BG,
+            foreground=INK,
+            font=("TkDefaultFont", 9),
+            padding=(4, 8),
+            relief="flat",
+            anchor="center",
+        )
+        style.map(
+            "Reaction.TButton",
+            background=[("disabled", DISABLED_BG), ("active", BUTTON_ACTIVE)],
+            foreground=[("disabled", DISABLED_INK)],
+        )
+        style.configure("Quiet.TButton", background=BUTTON_BG, foreground=INK, padding=(12, 8), relief="flat")
         style.map(
             "Quiet.TButton",
-            background=[("disabled", RAISED), ("active", LINE)],
-            foreground=[("disabled", "#5d666d")],
+            background=[("disabled", DISABLED_BG), ("active", BUTTON_ACTIVE)],
+            foreground=[("disabled", DISABLED_INK)],
+        )
+        style.configure(
+            "CardQuiet.TButton", background=BUTTON_BG, foreground=INK, padding=(12, 8), relief="flat"
+        )
+        style.map(
+            "CardQuiet.TButton",
+            background=[("disabled", DISABLED_BG), ("active", BUTTON_ACTIVE)],
+            foreground=[("disabled", DISABLED_INK)],
         )
 
         style.configure(
             "Seg.Toolbutton",
-            background=RAISED,
+            background=BG,
             foreground=INK,
-            padding=(8, 6),
+            padding=(8, 8),
             anchor="center",
             relief="flat",
         )
         style.map(
             "Seg.Toolbutton",
-            background=[("selected", TALLY), ("disabled", RAISED), ("active", LINE)],
-            foreground=[("selected", ON_TALLY), ("disabled", "#5d666d")],
+            background=[("selected", TALLY), ("disabled", DISABLED_BG), ("active", BUTTON_ACTIVE)],
+            foreground=[("selected", ON_TALLY), ("disabled", DISABLED_INK)],
+        )
+        style.configure(
+            "Card.TEntry",
+            fieldbackground=BG,
+            foreground=INK,
+            insertcolor=INK,
+            bordercolor=LINE,
+            lightcolor=BG,
+            darkcolor=BG,
+            padding=(10, 8),
+        )
+        style.map(
+            "Card.TEntry",
+            fieldbackground=[("disabled", DISABLED_BG)],
+            foreground=[("disabled", DISABLED_INK)],
+            bordercolor=[("focus", TALLY)],
         )
         style.configure(
             "TCombobox",
-            fieldbackground=RAISED,
-            background=RAISED,
+            fieldbackground=BG,
+            background=BG,
             foreground=INK,
             arrowcolor=INK,
             bordercolor=LINE,
-            lightcolor=RAISED,
-            darkcolor=RAISED,
-            padding=5,
+            lightcolor=BG,
+            darkcolor=BG,
+            padding=(8, 6),
         )
         style.map(
             "TCombobox",
-            fieldbackground=[("readonly", RAISED)],
-            foreground=[("readonly", INK)],
+            fieldbackground=[("disabled", DISABLED_BG), ("readonly", BG)],
+            foreground=[("disabled", DISABLED_INK), ("readonly", INK)],
             bordercolor=[("focus", TALLY)],
         )
         self.root.option_add("*TCombobox*Listbox.background", RAISED)
@@ -335,144 +491,455 @@ class MirrorLabWindow:
         self.root.columnconfigure(1, weight=0)
         self.root.rowconfigure(0, weight=1)
 
-        # -- left: the picture + status + health ------------------------- #
+        # -- left: the picture + status + hand chip + health ------------- #
         stage = ttk_mod.Frame(self.root, style="Screen.TFrame", padding=(18, 18, 12, 14))
         stage.grid(row=0, column=0, sticky="nsew")
         stage.columnconfigure(0, weight=1)
         stage.rowconfigure(0, weight=1)
 
-        self.canvas = tk_mod.Canvas(stage, background="#000000", highlightthickness=0, bd=0)
-        self.canvas.grid(row=0, column=0, sticky="nsew")
+        frame = tk_mod.Frame(stage, background=PANEL, highlightbackground=LINE, highlightthickness=1, bd=0)
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.columnconfigure(0, weight=1)
+        frame.rowconfigure(0, weight=1)
+        self.canvas = tk_mod.Canvas(frame, background=PANEL, highlightthickness=0, bd=0)
+        self.canvas.grid(row=0, column=0, sticky="nsew", padx=10, pady=10)
         self.canvas.bind("<Configure>", lambda _event: self._draw_idle())
 
-        bar = ttk_mod.Frame(stage, style="Screen.TFrame", padding=(2, 10, 2, 0))
+        bar = ttk_mod.Frame(stage, style="Screen.TFrame", padding=(0, 12, 0, 0))
         bar.grid(row=1, column=0, sticky="ew")
-        bar.columnconfigure(1, weight=1)
-        self.dot = tk_mod.Canvas(bar, width=12, height=12, background=BG, highlightthickness=0)
+        bar.columnconfigure(2, weight=1)
+        bar.rowconfigure(0, minsize=30)
+
+        pill = tk_mod.Frame(bar, background=RAISED, highlightbackground=LINE, highlightthickness=1, bd=0)
+        pill.grid(row=0, column=0, sticky="w", padx=(0, 12))
+        pill_inner = ttk_mod.Frame(pill, style="Card.TFrame", padding=(10, 4))
+        pill_inner.pack(fill="both", expand=True)
+        self.dot = tk_mod.Canvas(pill_inner, width=10, height=10, background=RAISED, highlightthickness=0)
         self.dot.grid(row=0, column=0, padx=(0, 8))
-        self.dot_item = self.dot.create_oval(1, 1, 11, 11, fill=SOFT, outline="")
-        self.state_label = ttk_mod.Label(bar, style="Screen.TLabel", font=("TkDefaultFont", 10, "bold"))
+        self.dot_item = self.dot.create_oval(0, 0, 10, 10, fill=SOFT, outline="")
+        self.state_label = ttk_mod.Label(pill_inner, style="Pill.TLabel")
         self.state_label.grid(row=0, column=1, sticky="w")
-        self.fps_label = ttk_mod.Label(bar, style="ScreenSoft.TLabel")
-        self.fps_label.grid(row=0, column=2, sticky="e")
+
+        self.gesture_chip_frame = tk_mod.Frame(
+            bar, background=RAISED, highlightbackground=LINE, highlightthickness=1, bd=0
+        )
+        self.gesture_chip_frame.grid(row=0, column=1, sticky="w", padx=(0, 12))
+        chip_inner = ttk_mod.Frame(self.gesture_chip_frame, style="Card.TFrame", padding=(10, 4))
+        chip_inner.pack(fill="both", expand=True)
+        self.gesture_chip_label = ttk_mod.Label(chip_inner, style="Chip.TLabel")
+        self.gesture_chip_label.grid(row=0, column=0, sticky="w")
+        self.gesture_progress_canvas = tk_mod.Canvas(
+            chip_inner, width=GESTURE_BAR_WIDTH, height=6, background=BG, highlightthickness=0, bd=0
+        )
+        self.gesture_progress_canvas.grid(row=0, column=1, sticky="w", padx=(8, 0))
+        self.gesture_progress_bar = self.gesture_progress_canvas.create_rectangle(
+            0, 0, 0, 6, fill=TALLY, outline=""
+        )
+        self.gesture_chip_frame.grid_remove()
+
+        self.fps_label = ttk_mod.Label(bar, style="ScreenSoft.TLabel", font=("TkDefaultFont", 9))
+        self.fps_label.grid(row=0, column=3, sticky="e")
 
         self.health_frame = ttk_mod.Frame(stage, style="Screen.TFrame")
-        self.health_frame.grid(row=2, column=0, sticky="ew", pady=(6, 0))
+        self.health_frame.grid(row=2, column=0, sticky="ew", pady=(8, 0))
         self.health_frame.columnconfigure(0, weight=1)
         self.health_frame.grid_remove()
 
         self.toast = ttk_mod.Label(stage, style="ScreenSoft.TLabel", anchor="w")
         self.toast.grid(row=3, column=0, sticky="ew", pady=(4, 0))
 
-        # -- right: the controls ----------------------------------------- #
-        panel = ttk_mod.Frame(self.root, padding=(20, 16, 20, 12), width=PANEL_WIDTH)
+        # -- right: header + power + segmented tabs + footer ------------- #
+        panel = ttk_mod.Frame(self.root, padding=(20, 18, 20, 14), width=PANEL_WIDTH)
         panel.grid(row=0, column=1, sticky="ns")
         panel.grid_propagate(False)
         panel.columnconfigure(0, weight=1)
+        panel.rowconfigure(3, weight=1)
 
         head = ttk_mod.Frame(panel)
         head.grid(row=0, column=0, sticky="ew")
         head.columnconfigure(1, weight=1)
         self.logo = tk_mod.Canvas(head, width=34, height=34, background=PANEL, highlightthickness=0)
-        self.logo.grid(row=0, column=0, rowspan=2, padx=(0, 10))
+        self.logo.grid(row=0, column=0, rowspan=2, padx=(0, 12))
         self._draw_logo()
         ttk_mod.Label(head, text="MirrorLab", style="Title.TLabel").grid(row=0, column=1, sticky="w")
-        self.tagline = ttk_mod.Label(head, style="Soft.TLabel", wraplength=PANEL_WIDTH - 90)
+        self.tagline = ttk_mod.Label(
+            head, style="Soft.TLabel", font=("TkDefaultFont", 9), wraplength=PANEL_WIDTH - 100
+        )
         self.tagline.grid(row=1, column=1, sticky="w")
         self._bind_text(self.tagline, "app.tagline")
 
         self.power = ttk_mod.Button(panel, style="Primary.TButton", command=self.toggle_camera)
-        self.power.grid(row=1, column=0, sticky="ew", pady=(12, 10))
+        self.power.grid(row=1, column=0, sticky="ew", pady=(16, 14))
 
-        row = 2
-        row = self._section(panel, row, "section.preset")
-        self.preset_box = ttk_mod.Combobox(panel, textvariable=self.preset_var, state="readonly")
-        self.preset_box.grid(row=row, column=0, sticky="ew", pady=(0, 8))
-        self.preset_box.bind("<<ComboboxSelected>>", self._on_preset_change)
-        row += 1
+        track = ttk_mod.Frame(panel, style="TabTrack.TFrame", padding=3)
+        track.grid(row=2, column=0, sticky="ew", pady=(0, 14))
+        self.tab_var = tk_mod.StringVar(value=TAB_KEYS[0])
+        for column, key in enumerate(TAB_KEYS):
+            track.columnconfigure(column, weight=1, uniform="tab")
+            tab_button = ttk_mod.Radiobutton(
+                track,
+                style="Tab.Toolbutton",
+                variable=self.tab_var,
+                value=key,
+                command=partial(self.select_tab, key),
+            )
+            tab_button.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 3, 0))
+            self._bind_text(tab_button, f"tab.{key}")
 
-        row = self._section(panel, row, "section.camera")
-        cam_row = ttk_mod.Frame(panel)
-        cam_row.grid(row=row, column=0, sticky="ew", pady=(0, 8))
-        cam_row.columnconfigure(0, weight=1)
-        self.camera_box = ttk_mod.Combobox(cam_row, textvariable=self.camera_var, state="readonly")
-        self.camera_box.grid(row=0, column=0, sticky="ew")
-        self.camera_box.bind("<<ComboboxSelected>>", self._on_camera_change)
-        self.refresh_button = ttk_mod.Button(
-            cam_row, style="Quiet.TButton", width=3, text="↻", command=self.refresh_devices
+        self.tab_look = ttk_mod.Frame(panel, style="Tab.TFrame")
+        self.tab_privacy = ttk_mod.Frame(panel, style="Tab.TFrame")
+        self.tab_output = ttk_mod.Frame(panel, style="Tab.TFrame")
+        self._tab_frames = {"look": self.tab_look, "privacy": self.tab_privacy, "output": self.tab_output}
+        for tab in self._tab_frames.values():
+            tab.grid(row=3, column=0, sticky="nsew")
+            tab.columnconfigure(0, weight=1)
+
+        self._build_look_tab(self.tab_look)
+        self._build_privacy_tab(self.tab_privacy)
+        self._build_output_tab(self.tab_output)
+        self.select_tab(TAB_KEYS[0])
+
+        foot = ttk_mod.Frame(panel)
+        foot.grid(row=4, column=0, sticky="ew", pady=(12, 0))
+        foot.columnconfigure(0, weight=1)
+        created = ttk_mod.Label(foot, style="Link.TLabel", cursor="hand2")
+        created.grid(row=0, column=0, sticky="w")
+        created.bind("<Button-1>", lambda _event: webbrowser.open(AUTHOR_URL))
+        self._bind_text(created, "footer.created")
+        about = ttk_mod.Label(foot, style="Link.TLabel", cursor="hand2")
+        about.grid(row=0, column=1, sticky="e", padx=(0, 12))
+        about.bind("<Button-1>", lambda _event: self.show_about())
+        self._bind_text(about, "about")
+        self.lang_button = ttk_mod.Label(foot, style="Link.TLabel", cursor="hand2")
+        self.lang_button.grid(row=0, column=2, sticky="e")
+        self.lang_button.bind("<Button-1>", lambda _event: self.toggle_language())
+        shortcuts = ttk_mod.Label(foot, style="Soft.TLabel", font=("TkDefaultFont", 9))
+        shortcuts.grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self._bind_text(shortcuts, "shortcuts")
+
+    def select_tab(self, key: str) -> None:
+        """Show one of the control tabs: ``"look"``, ``"privacy"`` or ``"output"``."""
+        if key not in self._tab_frames:
+            return
+        for name, frame in self._tab_frames.items():
+            if name == key:
+                frame.grid()
+            else:
+                frame.grid_remove()
+        self.tab_var.set(key)
+
+    def _card(self, parent: "ttk.Frame", row: int, title_key: str, *, pady: Tuple[int, int] = (0, 12)) -> Any:
+        """Create a RAISED card with a hairline border and a small-caps section title."""
+        outer = self._tk.Frame(
+            parent, background=RAISED, highlightbackground=LINE, highlightthickness=1, bd=0
         )
-        self.refresh_button.grid(row=0, column=1, padx=(6, 0))
-        row += 1
+        outer.grid(row=row, column=0, sticky="ew", pady=pady)
+        outer.columnconfigure(0, weight=1)
+        inner = self._ttk.Frame(outer, style="Card.TFrame", padding=(16, 14))
+        inner.grid(row=0, column=0, sticky="ew")
+        inner.columnconfigure(0, weight=1)
+        header = self._ttk.Label(inner, style="CardSection.TLabel")
+        header.grid(row=0, column=0, sticky="w", pady=(0, 10))
+        self._texts.append((lambda text, w=header: w.configure(text=text.upper()), title_key, {}))
+        header.configure(text=self.t(title_key).upper())
+        return outer, inner
 
-        row = self._section(panel, row, "section.background")
-        modes = ttk_mod.Frame(panel)
-        modes.grid(row=row, column=0, sticky="ew")
+    # -- small drawn widgets ------------------------------------------- #
+    def _build_switch(self, parent: Any, variable: Any, command: Callable[[], None]) -> Any:
+        """A pill switch bound to a ``BooleanVar``: TALLY when on, LINE when off."""
+        width, height = SWITCH_SIZE
+        canvas = self._tk.Canvas(
+            parent, width=width, height=height, background=RAISED, highlightthickness=0, bd=0, cursor="hand2"
+        )
+
+        def draw(*_args: object) -> None:
+            on = bool(variable.get())
+            knob_x = switch_geometry(on, width, height)
+            canvas.delete("all")
+            colour = TALLY if on else LINE
+            radius = height / 2
+            canvas.create_oval(0, 0, height, height, fill=colour, outline="")
+            canvas.create_oval(width - height, 0, width, height, fill=colour, outline="")
+            canvas.create_rectangle(radius, 0, width - radius, height, fill=colour, outline="")
+            canvas.create_oval(
+                knob_x - radius + 3,
+                3,
+                knob_x + radius - 3,
+                height - 3,
+                fill=INK,
+                outline="",
+            )
+
+        def toggle(_event: object = None) -> None:
+            variable.set(not variable.get())
+            command()
+
+        variable.trace_add("write", draw)
+        canvas.bind("<Button-1>", toggle)
+        draw()
+        return canvas
+
+    def _background_tile(self, parent: Any, mode: str) -> Any:
+        """One background choice: a drawn mini preview with its name underneath."""
+        width, height = TILE_SIZE
+        tile = self._ttk.Frame(parent, style="Card.TFrame")
+        canvas = self._tk.Canvas(
+            tile,
+            width=width,
+            height=height,
+            background=RAISED,
+            highlightthickness=2,
+            highlightbackground=LINE,
+            bd=0,
+            cursor="hand2",
+        )
+        canvas.grid(row=0, column=0)
+        caption = self._ttk.Label(tile, style="RowHint.TLabel", cursor="hand2", anchor="center")
+        caption.grid(row=1, column=0, pady=(5, 0))
+        self._bind_text(caption, f"bg.{mode}")
+        for widget in (canvas, caption):
+            widget.bind("<Button-1>", partial(self._on_tile_click, mode))
+        self.bg_buttons[mode] = canvas
+        self._tile_captions[mode] = caption
+        return tile
+
+    def _on_tile_click(self, mode: str, _event: object = None) -> None:
+        self.bg_var.set(mode)
+        self._on_background_change()
+
+    def _draw_tile(self, mode: str) -> None:
+        canvas = self.bg_buttons[mode]
+        width, height = TILE_SIZE
+        pal = tile_palette(mode)
+        canvas.delete("all")
+        self._tile_photos.pop(mode, None)
+        canvas.create_rectangle(0, 0, width + 4, height + 4, fill=pal.background, outline="")
+        cx = width / 2 + 2
+        if mode == "blur":
+            canvas.create_oval(2, 2, 30, 28, fill="#42505b", outline="")
+            canvas.create_oval(34, 0, 62, 22, fill="#566673", outline="")
+            canvas.create_oval(40, 24, 68, 48, fill="#3a4852", outline="")
+        if mode == "replace":
+            self._draw_image_tile(canvas, width, height)
+            return
+        # a person silhouette: head + shoulders
+        canvas.create_oval(cx - 7, height * 0.22, cx + 7, height * 0.22 + 14, fill=pal.figure, outline="")
+        canvas.create_oval(cx - 17, height * 0.62, cx + 17, height + 18, fill=pal.figure, outline="")
+
+    def _draw_image_tile(self, canvas: Any, width: int, height: int) -> None:
+        loaded = (
+            load_thumbnail_ppm(self.prefs.background_image, width, height)
+            if self.prefs.background_image
+            else None
+        )
+        if loaded is not None:
+            try:
+                photo = self._tk.PhotoImage(data=loaded[0], format="PPM")
+            except self._tk.TclError:
+                photo = None
+            if photo is not None:
+                self._tile_photos["replace"] = photo
+                canvas.create_image(2, 2, image=photo, anchor="nw")
+                return
+        pal = tile_palette("replace")
+        canvas.create_polygon(6, height - 4, 22, height * 0.45, 34, height - 4, fill=pal.figure, outline="")
+        canvas.create_polygon(26, height - 4, 40, height * 0.58, 56, height - 4, fill="#6a767f", outline="")
+        canvas.create_oval(42, 8, 52, 18, fill=SOFT, outline="")
+
+    def _refresh_tiles(self, *_args: object) -> None:
+        current = self.bg_var.get()
+        for mode, canvas in self.bg_buttons.items():
+            selected = mode == current
+            canvas.configure(highlightbackground=TALLY if selected else LINE)
+            caption = self._tile_captions.get(mode)
+            if caption is not None:
+                caption.configure(style="RowTitle.TLabel" if selected else "RowHint.TLabel")
+
+    def _build_look_tab(self, parent: "ttk.Frame") -> None:
+        tk_mod, ttk_mod = self._tk, self._ttk
+
+        _, preset_card = self._card(parent, 0, "section.preset")
+        self.preset_box = ttk_mod.Combobox(preset_card, textvariable=self.preset_var, state="readonly")
+        self.preset_box.grid(row=1, column=0, sticky="ew")
+        self.preset_box.bind("<<ComboboxSelected>>", self._on_preset_change)
+
+        _, bg_card = self._card(parent, 1, "section.background")
+        modes = ttk_mod.Frame(bg_card, style="Card.TFrame")
+        modes.grid(row=1, column=0, sticky="ew")
         self.bg_buttons: Dict[str, Any] = {}
+        self._tile_captions: Dict[str, Any] = {}
+        self._tile_photos: Dict[str, Any] = {}
         for column, mode in enumerate(BACKGROUNDS):
             modes.columnconfigure(column, weight=1, uniform="bg")
-            button = ttk_mod.Radiobutton(
-                modes,
-                style="Seg.Toolbutton",
-                variable=self.bg_var,
-                value=mode,
-                command=self._on_background_change,
-            )
-            button.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 2, 0))
-            self._bind_text(button, f"bg.{mode}")
-            self.bg_buttons[mode] = button
-        row += 1
-        self.image_label = ttk_mod.Label(panel, style="Soft.TLabel", cursor="hand2")
-        self.image_label.grid(row=row, column=0, sticky="w", pady=(3, 0))
-        self.image_label.bind("<Button-1>", lambda _event: self.pick_image())
-        row += 1
+            self._background_tile(modes, mode).grid(row=0, column=column)
+        for mode in BACKGROUNDS:
+            self._draw_tile(mode)
+        self.bg_var.trace_add("write", self._refresh_tiles)
+        self._refresh_tiles()
 
-        row = self._section(panel, row, "section.enhance", pad=8)
-        toggles = ttk_mod.Frame(panel)
-        toggles.grid(row=row, column=0, sticky="ew")
-        for column, (variable, key, handler) in enumerate(
+        img_row = ttk_mod.Frame(bg_card, style="Card.TFrame")
+        img_row.grid(row=2, column=0, sticky="ew", pady=(14, 0))
+        img_row.columnconfigure(1, weight=1)
+        self.image_thumb_canvas = tk_mod.Canvas(
+            img_row,
+            width=THUMBNAIL_SIZE[0],
+            height=THUMBNAIL_SIZE[1],
+            background=BG,
+            highlightbackground=LINE,
+            highlightthickness=1,
+            bd=0,
+            cursor="hand2",
+        )
+        self.image_thumb_canvas.grid(row=0, column=0, rowspan=2, sticky="w")
+        self.image_thumb_canvas.bind("<Button-1>", lambda _event: self.pick_image())
+
+        self.image_label = ttk_mod.Label(img_row, style="CardSoft.TLabel", cursor="hand2")
+        self.image_label.grid(row=0, column=1, sticky="sw", padx=(12, 0))
+        self.image_label.bind("<Button-1>", lambda _event: self.pick_image())
+
+        img_actions = ttk_mod.Frame(img_row, style="Card.TFrame")
+        img_actions.grid(row=1, column=1, sticky="ew", padx=(12, 0), pady=(6, 0))
+        img_actions.columnconfigure(0, weight=1)
+        img_actions.columnconfigure(1, weight=1)
+        self.image_pick_button = ttk_mod.Button(
+            img_actions, style="CardQuiet.TButton", command=self.pick_image
+        )
+        self.image_pick_button.grid(row=0, column=0, sticky="ew")
+        self._bind_text(self.image_pick_button, "bg.pick")
+        self.image_remove_button = ttk_mod.Button(
+            img_actions, style="CardQuiet.TButton", command=self.clear_image
+        )
+        self.image_remove_button.grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        self._bind_text(self.image_remove_button, "bg.remove")
+
+        _, enh_card = self._card(parent, 2, "section.enhance", pady=(0, 0))
+        toggles = ttk_mod.Frame(enh_card, style="Card.TFrame")
+        toggles.grid(row=1, column=0, sticky="ew")
+        toggles.columnconfigure(0, weight=1)
+        for row, (variable, key, handler) in enumerate(
             (
                 (self.frame_var, "enhance.frame", self._on_frame_change),
                 (self.light_var, "enhance.light", self._on_light_change),
                 (self.gesture_var, "enhance.gestures", self._on_gesture_change),
             )
         ):
-            toggles.columnconfigure(column, weight=1, uniform="toggle")
-            check = ttk_mod.Checkbutton(toggles, style="Seg.Toolbutton", variable=variable, command=handler)
-            check.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 2, 0))
-            self._bind_text(check, key)
-        row += 1
+            line = ttk_mod.Frame(toggles, style="Card.TFrame")
+            line.grid(row=row, column=0, sticky="ew", pady=(0 if row == 0 else 12, 0))
+            line.columnconfigure(0, weight=1)
+            title = ttk_mod.Label(line, style="RowTitle.TLabel", cursor="hand2")
+            title.grid(row=0, column=0, sticky="w")
+            self._bind_text(title, key)
+            hint = ttk_mod.Label(line, style="RowHint.TLabel", cursor="hand2")
+            hint.grid(row=1, column=0, sticky="w")
+            self._bind_text(hint, f"{key}.desc")
+            switch = self._build_switch(line, variable, handler)
+            switch.grid(row=0, column=1, rowspan=2, sticky="e")
+            for widget in (title, hint):
+                widget.bind("<Button-1>", partial(self._on_switch_label_click, variable, handler))
 
-        row = self._section(panel, row, "section.privacy", pad=8)
-        actions = ttk_mod.Frame(panel)
-        actions.grid(row=row, column=0, sticky="ew")
-        actions.columnconfigure(0, weight=3, uniform="act")
-        actions.columnconfigure(1, weight=2, uniform="act")
-        self.privacy_button = ttk_mod.Button(actions, style="Quiet.TButton", command=self.toggle_privacy)
-        self.privacy_button.grid(row=0, column=0, sticky="ew")
-        self.snapshot_button = ttk_mod.Button(actions, style="Quiet.TButton", command=self.snapshot)
-        self.snapshot_button.grid(row=0, column=1, sticky="ew", padx=(4, 0))
-        self._bind_text(self.snapshot_button, "snapshot")
-        row += 1
-        hint = ttk_mod.Label(panel, style="Soft.TLabel", font=("TkDefaultFont", 8))
-        hint.grid(row=row, column=0, sticky="w", pady=(3, 0))
+    @staticmethod
+    def _on_switch_label_click(variable: Any, handler: Callable[[], None], _event: object = None) -> None:
+        variable.set(not variable.get())
+        handler()
+
+    def _build_privacy_tab(self, parent: "ttk.Frame") -> None:
+        tk_mod, ttk_mod = self._tk, self._ttk
+
+        _, priv_card = self._card(parent, 0, "section.privacy")
+        text_head = ttk_mod.Frame(priv_card, style="Card.TFrame")
+        text_head.grid(row=1, column=0, sticky="ew", pady=(0, 6))
+        text_head.columnconfigure(0, weight=1)
+        cover_label = ttk_mod.Label(text_head, style="RowTitle.TLabel")
+        cover_label.grid(row=0, column=0, sticky="w")
+        self._bind_text(cover_label, "privacy.text.label")
+        self.cover_text_counter = ttk_mod.Label(text_head, style="Counter.TLabel")
+        self.cover_text_counter.grid(row=0, column=1, sticky="e")
+
+        text_row = ttk_mod.Frame(priv_card, style="Card.TFrame")
+        text_row.grid(row=2, column=0, sticky="ew")
+        text_row.columnconfigure(0, weight=1)
+        self.cover_text_entry = ttk_mod.Entry(
+            text_row, style="Card.TEntry", textvariable=self.cover_text_var, font=("TkDefaultFont", 12)
+        )
+        self.cover_text_entry.grid(row=0, column=0, sticky="ew")
+        self.cover_text_entry.bind("<Return>", self._on_cover_text_commit_event)
+        self.cover_text_entry.bind("<FocusOut>", self._on_cover_text_commit_event)
+        self.cover_text_reset = ttk_mod.Button(
+            text_row, style="CardQuiet.TButton", command=self.reset_cover_text
+        )
+        self.cover_text_reset.grid(row=0, column=1, padx=(8, 0))
+        self._bind_text(self.cover_text_reset, "privacy.text.reset")
+
+        swatch_outer = tk_mod.Frame(
+            priv_card, background=BG, highlightbackground=LINE, highlightthickness=1, bd=0
+        )
+        swatch_outer.grid(row=3, column=0, sticky="ew", pady=(12, 0))
+        swatch = ttk_mod.Frame(swatch_outer, style="PreviewCard.TFrame", padding=(12, 10))
+        swatch.pack(fill="x", expand=True)
+        swatch.columnconfigure(0, weight=1)
+        swatch.rowconfigure(1, minsize=44)
+        swatch_meta = ttk_mod.Label(swatch, style="PreviewMeta.TLabel", font=("TkDefaultFont", 9))
+        swatch_meta.grid(row=0, column=0, sticky="w")
+        self._bind_text(swatch_meta, "privacy.text.preview")
+        self.cover_preview_label = ttk_mod.Label(
+            swatch,
+            style="PreviewText.TLabel",
+            anchor="center",
+            justify="center",
+            font=("TkDefaultFont", 13, "bold"),
+            wraplength=PANEL_WIDTH - 110,
+        )
+        self.cover_preview_label.grid(row=1, column=0, sticky="nsew", pady=(2, 0))
+
+        self.privacy_button = ttk_mod.Button(priv_card, style="Shutter.TButton", command=self.toggle_privacy)
+        self.privacy_button.grid(row=4, column=0, sticky="ew", pady=(14, 0))
+
+        hint = ttk_mod.Label(
+            priv_card, style="Hint.TLabel", wraplength=PANEL_WIDTH - 40 - 34 - 4, justify="left"
+        )
+        hint.grid(row=5, column=0, sticky="w", pady=(10, 0))
         self._bind_text(hint, "privacy.hint")
-        row += 1
 
-        row = self._section(panel, row, "section.reactions", pad=8)
-        reactions = ttk_mod.Frame(panel)
-        reactions.grid(row=row, column=0, sticky="ew")
+        _, react_card = self._card(parent, 1, "section.reactions", pady=(0, 0))
+        reactions = ttk_mod.Frame(react_card, style="Card.TFrame")
+        reactions.grid(row=1, column=0, sticky="ew")
         self.reaction_buttons: List[Any] = []
         for column, name in enumerate(REACTIONS):
             reactions.columnconfigure(column, weight=1, uniform="react")
-            reaction = ttk_mod.Button(reactions, style="Quiet.TButton", command=partial(self.react, name))
-            reaction.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 2, 0))
-            self._bind_text(reaction, f"react.{name}")
+            reaction = ttk_mod.Button(reactions, style="Reaction.TButton", command=partial(self.react, name))
+            reaction.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 6, 0))
+            self._texts.append(
+                (
+                    lambda text, w=reaction, icon=REACTION_ICONS[name]: w.configure(text=f"{icon}\n{text}"),
+                    f"react.{name}",
+                    {},
+                )
+            )
+            reaction.configure(text=f"{REACTION_ICONS[name]}\n{self.t(f'react.{name}')}")
             self.reaction_buttons.append(reaction)
-        row += 1
 
-        row = self._section(panel, row, "section.output", pad=8)
-        outputs = ttk_mod.Frame(panel)
-        outputs.grid(row=row, column=0, sticky="ew")
+        self.snapshot_button = ttk_mod.Button(react_card, style="CardQuiet.TButton", command=self.snapshot)
+        self.snapshot_button.grid(row=2, column=0, sticky="ew", pady=(10, 0))
+        self._bind_text(self.snapshot_button, "snapshot")
+
+    def _build_output_tab(self, parent: "ttk.Frame") -> None:
+        ttk_mod = self._ttk
+
+        _, cam_card = self._card(parent, 0, "section.camera")
+        cam_row = ttk_mod.Frame(cam_card, style="Card.TFrame")
+        cam_row.grid(row=1, column=0, sticky="ew")
+        cam_row.columnconfigure(0, weight=1)
+        self.camera_box = ttk_mod.Combobox(cam_row, textvariable=self.camera_var, state="readonly")
+        self.camera_box.grid(row=0, column=0, sticky="ew")
+        self.camera_box.bind("<<ComboboxSelected>>", self._on_camera_change)
+        self.refresh_button = ttk_mod.Button(
+            cam_row, style="CardQuiet.TButton", width=3, text="↻", command=self.refresh_devices
+        )
+        self.refresh_button.grid(row=0, column=1, padx=(8, 0))
+
+        _, out_card = self._card(parent, 1, "section.output")
+        outputs = ttk_mod.Frame(out_card, style="Card.TFrame")
+        outputs.grid(row=1, column=0, sticky="ew")
         for column, (value, key) in enumerate((("vcam", "output.vcam"), ("none", "output.none"))):
             outputs.columnconfigure(column, weight=1, uniform="out")
             radio = ttk_mod.Radiobutton(
@@ -482,12 +949,11 @@ class MirrorLabWindow:
                 value=value,
                 command=self._on_output_change,
             )
-            radio.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 2, 0))
+            radio.grid(row=0, column=column, sticky="ew", padx=(0 if column == 0 else 6, 0))
             self._bind_text(radio, key)
-        row += 1
 
-        self.output_device_frame = ttk_mod.Frame(panel)
-        self.output_device_frame.grid(row=row, column=0, sticky="ew", pady=(5, 0))
+        self.output_device_frame = ttk_mod.Frame(out_card, style="Card.TFrame")
+        self.output_device_frame.grid(row=2, column=0, sticky="ew", pady=(12, 0))
         self.output_device_frame.columnconfigure(0, weight=1)
         self.output_device_box = ttk_mod.Combobox(
             self.output_device_frame, textvariable=self.output_device_var, state="readonly"
@@ -495,49 +961,31 @@ class MirrorLabWindow:
         self.output_device_box.grid(row=0, column=0, sticky="ew")
         self.output_device_box.bind("<<ComboboxSelected>>", self._on_output_device_change)
         self.output_device_frame.grid_remove()
-        row += 1
 
-        status = ttk_mod.Frame(panel)
-        status.grid(row=row, column=0, sticky="ew", pady=(4, 0))
-        status.columnconfigure(0, weight=1)
-        self.vcam_label = ttk_mod.Label(status, style="Soft.TLabel")
-        self.vcam_label.grid(row=0, column=0, sticky="w")
-        self.vcam_fix = ttk_mod.Label(status, style="Link.TLabel", cursor="hand2")
-        self.vcam_fix.grid(row=0, column=1, sticky="e")
+        status = ttk_mod.Frame(out_card, style="Card.TFrame")
+        status.grid(row=3, column=0, sticky="ew", pady=(14, 0))
+        status.columnconfigure(1, weight=1)
+        self.vcam_dot = self._tk.Canvas(status, width=10, height=10, background=RAISED, highlightthickness=0)
+        self.vcam_dot.grid(row=0, column=0, padx=(0, 8))
+        self.vcam_dot_item = self.vcam_dot.create_oval(0, 0, 10, 10, fill=SOFT, outline="")
+        self.vcam_label = ttk_mod.Label(status, style="Card.TLabel")
+        self.vcam_label.grid(row=0, column=1, sticky="w")
+        self.vcam_fix = ttk_mod.Label(status, style="CardLink.TLabel", cursor="hand2")
+        self.vcam_fix.grid(row=0, column=2, sticky="e")
         self.vcam_fix.bind("<Button-1>", lambda _event: self.show_vcam_help())
         self._bind_text(self.vcam_fix, "vcam.fix")
-        row += 1
 
+        self.tray_card, tray_inner = self._card(parent, 2, "section.window", pady=(0, 0))
         self.tray_close_check = ttk_mod.Checkbutton(
-            panel,
+            tray_inner,
             style="Tray.TCheckbutton",
             variable=self.close_to_tray_var,
             command=self._on_close_to_tray_change,
         )
-        self.tray_close_check.grid(row=row, column=0, sticky="w", pady=(6, 0))
+        self.tray_close_check.grid(row=1, column=0, sticky="w")
         self._bind_text(self.tray_close_check, "tray.close_to_tray")
         self.tray_close_check.grid_remove()
-        row += 1
-
-        panel.rowconfigure(row, weight=1)
-        row += 1
-        foot = ttk_mod.Frame(panel)
-        foot.grid(row=row, column=0, sticky="ew", pady=(8, 0))
-        foot.columnconfigure(0, weight=1)
-        created = ttk_mod.Label(foot, style="Link.TLabel", cursor="hand2")
-        created.grid(row=0, column=0, sticky="w")
-        created.bind("<Button-1>", lambda _event: webbrowser.open(AUTHOR_URL))
-        self._bind_text(created, "footer.created")
-        about = ttk_mod.Label(foot, style="Link.TLabel", cursor="hand2")
-        about.grid(row=0, column=1, sticky="e", padx=(0, 10))
-        about.bind("<Button-1>", lambda _event: self.show_about())
-        self._bind_text(about, "about")
-        self.lang_button = ttk_mod.Label(foot, style="Link.TLabel", cursor="hand2")
-        self.lang_button.grid(row=0, column=2, sticky="e")
-        self.lang_button.bind("<Button-1>", lambda _event: self.toggle_language())
-        shortcuts = ttk_mod.Label(foot, style="Soft.TLabel", font=("TkDefaultFont", 8))
-        shortcuts.grid(row=1, column=0, columnspan=3, sticky="w", pady=(3, 0))
-        self._bind_text(shortcuts, "shortcuts")
+        self.tray_card.grid_remove()
 
     def _section(self, panel: "ttk.Frame", row: int, key: str, pad: int = 0) -> int:
         label = self._ttk.Label(panel, style="Section.TLabel")
@@ -673,20 +1121,26 @@ class MirrorLabWindow:
         wanted = self.output_var.get() != "none"
         if status is None or not wanted:
             self.vcam_label.configure(text="")
+            self.vcam_dot.grid_remove()
             self.vcam_fix.grid_remove()
             return
+        self.vcam_dot.grid()
         if status.ready:
-            self.vcam_label.configure(text="✓ " + self.t("vcam.ready"), foreground=SIGNAL)
+            self.vcam_label.configure(text=self.t("vcam.ready"))
+            self.vcam_dot.itemconfigure(self.vcam_dot_item, fill=SIGNAL)
             self.vcam_fix.grid_remove()
         else:
-            self.vcam_label.configure(text="⚠ " + self.t("vcam.missing"), foreground=TALLY)
+            self.vcam_label.configure(text=self.t("vcam.missing"))
+            self.vcam_dot.itemconfigure(self.vcam_dot_item, fill=TALLY)
             self.vcam_fix.grid()
 
     def _update_tray_controls(self) -> None:
         if self._tray.active:
+            self.tray_card.grid()
             self.tray_close_check.grid()
         else:
             self.tray_close_check.grid_remove()
+            self.tray_card.grid_remove()
 
     # ------------------------------------------------------------------ #
     # health badges in the status area
@@ -895,6 +1349,8 @@ class MirrorLabWindow:
         }
         if self.prefs.background_image:
             controls["background_image"] = self.prefs.background_image
+        if self.prefs.cover_text:
+            controls["away_text"] = self.prefs.cover_text
         settings, error = resolve_studio_settings(
             controls,
             preset=self.prefs.preset,
@@ -968,9 +1424,13 @@ class MirrorLabWindow:
     def start_camera(self) -> None:
         if self.runner.running:
             return
+        if hasattr(self, "cover_text_var"):
+            self._commit_cover_text(sync_entry=False)
+        self._last_applied_cover_text = None
         self._save_prefs()
         settings = self.build_settings()
-        sink_kind, sink_device = resolve_output_sink(self.output_var.get(), self.prefs.output_device)
+        output_choice = "none" if self._output_fallback else self.output_var.get()
+        sink_kind, sink_device = resolve_output_sink(output_choice, self.prefs.output_device)
         self._wanted = True
         self._last_sequence = -1
         self._photo = None
@@ -1034,6 +1494,28 @@ class MirrorLabWindow:
         self._on_background_change()
         self.restart_if_running()
 
+    def clear_image(self) -> None:
+        """Clear the chosen background image, switch back to blur, and restart if live."""
+        if not self.prefs.background_image:
+            return
+        self.prefs.background_image = ""
+        self.bg_var.set("blur")
+        self.prefs.background = "blur"
+        self._update_image_label()
+        self._save_prefs()
+        self.restart_if_running()
+
+    def reset_cover_text(self) -> None:
+        """Restore the localised default privacy cover text."""
+        default = self.t("privacy.away")
+        self._cancel_cover_text_job()
+        self._updating_cover_text = True
+        try:
+            self.cover_text_var.set(default)
+        finally:
+            self._updating_cover_text = False
+        self._commit_cover_text(sync_entry=True, force_apply=True)
+
     def toggle_language(self) -> None:
         self.lang = "en" if self.lang == "es" else "es"
         self.prefs.language = self.lang
@@ -1069,12 +1551,93 @@ class MirrorLabWindow:
 
     def _update_image_label(self) -> None:
         image = self.prefs.background_image
-        if self.bg_var.get() == "replace" and image:
-            self.image_label.configure(text=self.t("bg.picked", name=Path(image).name))
-        elif self.bg_var.get() == "replace":
-            self.image_label.configure(text=self.t("bg.pick"))
+        if image:
+            self.image_label.configure(text=format_image_name(image), style="Card.TLabel")
+            self.image_remove_button.configure(state="normal")
         else:
-            self.image_label.configure(text="")
+            self.image_label.configure(text=self.t("bg.no_image"), style="CardSoft.TLabel")
+            self.image_remove_button.configure(state="disabled")
+        self._refresh_thumbnail(image)
+
+    def _refresh_thumbnail(self, image_path: str, *, force: bool = False) -> None:
+        if not force and image_path == self._thumb_path:
+            return
+        self._thumb_path = image_path
+        self._thumb_photo = None
+        if "replace" in getattr(self, "bg_buttons", {}):
+            self._draw_tile("replace")
+        canvas = self.image_thumb_canvas
+        canvas.delete("all")
+        thumb_w, thumb_h = THUMBNAIL_SIZE
+        loaded = load_thumbnail_ppm(image_path, thumb_w, thumb_h) if image_path else None
+        if loaded is not None:
+            ppm, _, _ = loaded
+            try:
+                self._thumb_photo = self._tk.PhotoImage(data=ppm, format="PPM")
+                canvas.create_image(thumb_w // 2, thumb_h // 2, image=self._thumb_photo)
+                return
+            except self._tk.TclError:
+                self._thumb_photo = None
+        # Minimal empty-state picture icon inside the 16:9 thumbnail box.
+        canvas.create_rectangle(18, 12, thumb_w - 18, thumb_h - 12, outline=LINE, width=1)
+        canvas.create_polygon(24, thumb_h - 15, 42, 26, 56, thumb_h - 15, fill=LINE, outline="")
+        canvas.create_polygon(48, thumb_h - 15, 62, 31, 74, thumb_h - 15, fill=LINE, outline="")
+        canvas.create_oval(60, 17, 68, 25, fill=SOFT, outline="")
+
+    def _cancel_cover_text_job(self) -> None:
+        job = getattr(self, "_cover_text_job", None)
+        if job is not None:
+            with contextlib.suppress(self._tk.TclError):
+                self.root.after_cancel(job)
+            self._cover_text_job = None
+
+    def _update_cover_text_ui(self, raw_text: str) -> None:
+        self.cover_text_counter.configure(text=format_cover_counter(raw_text, MAX_COVER_TEXT))
+        _, preview = resolve_cover_text_pref(raw_text, self.t("privacy.away"))
+        self.cover_preview_label.configure(text=preview)
+
+    def _on_cover_text_write(self, *_args: object) -> None:
+        if self._updating_cover_text:
+            return
+        raw = self.cover_text_var.get()
+        clamped = truncate_cover_input(raw, MAX_COVER_TEXT)
+        if clamped != raw:
+            self._updating_cover_text = True
+            try:
+                self.cover_text_var.set(clamped)
+            finally:
+                self._updating_cover_text = False
+            raw = clamped
+        self._update_cover_text_ui(raw)
+        self._schedule_cover_text_commit()
+
+    def _schedule_cover_text_commit(self) -> None:
+        self._cancel_cover_text_job()
+        if self._closing or self._destroyed:
+            return
+        self._cover_text_job = self.root.after(COVER_TEXT_DEBOUNCE_MS, self._commit_cover_text)
+
+    def _on_cover_text_commit_event(self, _event: object = None) -> None:
+        self._commit_cover_text(sync_entry=True)
+
+    def _commit_cover_text(self, *, sync_entry: bool = False, force_apply: bool = False) -> None:
+        self._cancel_cover_text_job()
+        raw = self.cover_text_var.get()
+        pref_value, live_value = resolve_cover_text_pref(raw, self.t("privacy.away"))
+        if sync_entry and raw != live_value:
+            self._updating_cover_text = True
+            try:
+                self.cover_text_var.set(live_value)
+            finally:
+                self._updating_cover_text = False
+        self._update_cover_text_ui(self.cover_text_var.get())
+        if pref_value != self.prefs.cover_text:
+            self.prefs.cover_text = pref_value
+            self._save_prefs()
+        if self.runner.running and (force_apply or live_value != self._last_applied_cover_text):
+            result = self.runner.apply(f"text:{live_value}")
+            if result.ok:
+                self._last_applied_cover_text = live_value
 
     def _on_frame_change(self) -> None:
         self.prefs.auto_frame = bool(self.frame_var.get())
@@ -1092,6 +1655,7 @@ class MirrorLabWindow:
         self.restart_if_running()
 
     def _on_output_change(self) -> None:
+        self._output_fallback = False
         self.prefs.output = self.output_var.get()
         self._configure_output_device_choices()
         self._update_vcam_label()
@@ -1101,6 +1665,7 @@ class MirrorLabWindow:
     def _on_output_device_change(self, _event: object = None) -> None:
         index = self.output_device_box.current()
         if 0 <= index < len(self._output_options):
+            self._output_fallback = False
             self.prefs.output_device = self._output_options[index].key
             self._save_prefs()
             self.restart_if_running()
@@ -1244,6 +1809,13 @@ class MirrorLabWindow:
             self.start_camera()
             return
         if self._wanted:
+            if should_fall_back_to_preview(
+                self.runner.error_kind, self.output_var.get(), self._output_fallback
+            ):
+                self._output_fallback = True
+                self.start_camera()
+                self.show_toast(self.t("output.fallback"), seconds=12.0)
+                return
             self._wanted = False
             message = self.runner.error
             if message:
@@ -1286,6 +1858,20 @@ class MirrorLabWindow:
         resolution = str(status.get("resolution", "")) if status else ""
         self.fps_label.configure(text=f"{resolution}   {self.t('fps', fps=fps)}" if live else "")
 
+        chip = build_gesture_chip(status, live=live, lang=self.lang)
+        if chip.visible:
+            self.gesture_chip_label.configure(text=chip.text)
+            fill_w = round(GESTURE_BAR_WIDTH * chip.progress)
+            bar_colour = SIGNAL if chip.progress >= 0.99 else TALLY
+            self.gesture_progress_canvas.coords(self.gesture_progress_bar, 0, 0, fill_w, 6)
+            self.gesture_progress_canvas.itemconfigure(self.gesture_progress_bar, fill=bar_colour)
+            if not self._gesture_chip_visible:
+                self.gesture_chip_frame.grid()
+                self._gesture_chip_visible = True
+        elif self._gesture_chip_visible:
+            self.gesture_chip_frame.grid_remove()
+            self._gesture_chip_visible = False
+
         self.privacy_button.configure(text=self.t("privacy.open" if covered else "privacy.close"))
         controls = "normal" if live else "disabled"
         for button in (self.privacy_button, self.snapshot_button, *self.reaction_buttons):
@@ -1320,14 +1906,25 @@ class MirrorLabWindow:
         if self._closing:
             return
         self._closing = True
+        if hasattr(self, "cover_text_var") and hasattr(self, "prefs"):
+            self.prefs.cover_text = resolve_cover_text_pref(
+                self.cover_text_var.get(), self.t("privacy.away")
+            )[0]
         self._save_prefs()
         self._wanted = False
         self._restart_pending = False
-        for job in (self._preview_job, self._status_job, self._toast_job):
+        for job in (
+            self._preview_job,
+            self._status_job,
+            self._toast_job,
+            getattr(self, "_cover_text_job", None),
+        ):
             if job is not None:
                 with contextlib.suppress(self._tk.TclError):
                     self.root.after_cancel(job)
         self._preview_job = self._status_job = self._toast_job = None
+        if hasattr(self, "_cover_text_job"):
+            self._cover_text_job = None
         # Arm the destroy watchdog first: nothing below may be able to keep the window alive.
         with contextlib.suppress(self._tk.TclError):
             self.root.after(int((timeout + 0.5) * 1000), self._finalize_destroy)

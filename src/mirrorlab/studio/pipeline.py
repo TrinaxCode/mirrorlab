@@ -243,6 +243,7 @@ class StudioPipeline:
 
         # ---- privacy shutter (last) ------------------------------------------
         self.shutter.set_closed(privacy)
+        self.shutter.set_text(state.cover_text if state.cover_text is not None else settings.away_text)
         output = self.shutter.apply(work, now, force=self._away)
 
         return FrameResult(

@@ -653,11 +653,17 @@ class StudioSession:
             self._frame_callback = None
 
     def _status(self) -> Dict[str, Any]:
+        pipeline = self.pipeline
+        controller = pipeline.controller if pipeline is not None else None
         return {
             "fps": round(self._fps_now, 1),
             "device": getattr(self.sink, "device", ""),
             "resolution": f"{self.settings.width}x{self.settings.height}",
             "health": [issue.to_dict() for issue in self.state.health_snapshot()],
+            # The hand pose being held right now and how far through its hold time it is
+            # (0..1), so a window can show that a hand is seen and when it will fire.
+            "gesture": controller.pending if controller is not None else "",
+            "gesture_progress": round(float(controller.last_progress), 2) if controller is not None else 0.0,
         }
 
     def _show_preview(self, output: np.ndarray) -> bool:
