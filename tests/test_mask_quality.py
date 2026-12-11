@@ -315,7 +315,7 @@ class TestModelChoiceAndFallback:
         assert seg.reason_code == "model_fallback"
         assert "multiclass" in seg.reason.lower()
         assert "offline" in seg.reason.lower()
-        assert created_paths == ["/fake/selfie_segmenter.tflite"]
+        assert created_paths == [str(Path("/fake/selfie_segmenter.tflite"))]
 
         # Pipeline surfaces the fallback via StudioState health issues
         settings = StudioSettings.from_mapping({"background": "blur", "segmentation_model": "multiclass"})

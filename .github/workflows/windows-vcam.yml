@@ -34,7 +34,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          python -m pip install numpy pytest
+          python -m pip install numpy opencv-python-headless pytest
       - name: Test native Windows transport
         if: matrix.arch == 'x64'
         env:

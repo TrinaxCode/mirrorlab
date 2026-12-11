@@ -82,7 +82,7 @@ def _luminance(guide: np.ndarray, size: Optional[Tuple[int, int]] = None) -> np.
         interp = cv2.INTER_AREA if size[0] < gray.shape[1] else cv2.INTER_LINEAR
         gray = cv2.resize(gray, size, interpolation=interp)
     luma = gray.astype(np.float32, copy=False)
-    if gray.dtype == np.uint8 or (luma.size > 0 and float(luma.max()) > 1.0):
+    if gray.dtype == np.uint8 or (luma.size > 0 and float(np.max(luma)) > 1.0):
         luma = luma * (1.0 / 255.0)
     return np.clip(luma, 0.0, 1.0)
 
