@@ -339,7 +339,7 @@ class StudioSession:
         if segmenter is None:
             from ..detectors.segmentation import SelfieSegmenter
 
-            segmenter = SelfieSegmenter(feather=3)
+            segmenter = SelfieSegmenter(feather=3, model_key=self.settings.segmentation_model)
             if not segmenter.available:
                 log.warning(
                     "Person segmentation is unavailable (%s). Background effects will blur the whole "

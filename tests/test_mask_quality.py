@@ -375,3 +375,18 @@ class TestPrivacyFloor:
         prob[5:60, 45:60] = 0.3
         alpha = refine_mask(prob, feather=5)
         assert float(alpha[5:60, 45:60].max()) == 0.0
+
+
+class TestFailClosedResetsTemporalHistory:
+    def test_recovered_alpha_ignores_the_pre_outage_mask(self):
+        proc = BackgroundProcessor(mode="black", smoothing=0.7)
+        frame = np.full((48, 64, 3), 128, np.uint8)
+        person = np.zeros((48, 64), np.float32)
+        person[10:40, 10:30] = 1.0
+        for _ in range(3):
+            proc.apply(frame, person)
+        proc.apply(frame, None)  # fail-closed frame
+        empty = np.zeros((48, 64), np.float32)
+        out = proc.apply(frame, empty)
+        # The first recovered alpha equals the new (empty) mask: all background, no ghost person.
+        assert int(out.max()) == 0

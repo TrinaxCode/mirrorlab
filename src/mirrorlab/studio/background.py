@@ -229,6 +229,7 @@ class BackgroundProcessor:
 
         if mask is None or mask.ndim != 2 or mask.size == 0:
             self.fail_closed_frames += 1
+            self._temporal.reset()  # never let pre-outage foreground bleed into recovery frames
             return blur_background(frame, max(self.blur_strength, 61))
 
         alpha = self._temporal.update(mask, frame=motion_frame if motion_frame is not None else frame)

@@ -824,3 +824,30 @@ class TestModelDownloadErrors:
         monkeypatch.setattr(segmentation, "last_download_error", lambda key: None)
         segmenter = segmentation.SelfieSegmenter(auto_download=False)
         assert segmenter.reason_code == "model_missing"
+
+
+class TestSegmenterModelSetting:
+    def test_session_builds_the_segmenter_with_the_configured_model(self, monkeypatch):
+        from mirrorlab.detectors import segmentation
+
+        seen = {}
+
+        class RecordingSegmenter:
+            available = True
+            reason = ""
+
+            def __init__(self, *args, **kwargs):
+                seen.update(kwargs)
+
+        monkeypatch.setattr(segmentation, "SelfieSegmenter", RecordingSegmenter)
+        settings = dataclasses.replace(make_settings(), segmentation_model="multiclass")
+        session = StudioSession(
+            settings,
+            source=None,
+            sink=MemorySink(keep=4),
+            synthetic=True,
+            perception=FakePerception(),
+        )
+        _, segmenter = session._build_detectors()
+        assert isinstance(segmenter, RecordingSegmenter)
+        assert seen["model_key"] == "multiclass"
