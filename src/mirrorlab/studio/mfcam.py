@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from dataclasses import dataclass
-from typing import Callable, Optional
+from typing import Any, Callable, List, Optional
 
 import numpy as np
 
@@ -58,7 +58,7 @@ def pack_header(header: Header) -> bytes:
     )
 
 
-def unpack_header(buffer: object) -> Header:
+def unpack_header(buffer: Any) -> Header:
     magic, version, size, width, height, fps, fmt, stride, seq, beat = _HEADER.unpack_from(buffer)
     if magic != b"MLVC" or version != 1 or size != HEADER_SIZE:
         raise ValueError("Incompatible experimental MirrorLab camera protocol")
@@ -74,7 +74,7 @@ class SharedFrameWriter:
     """
 
     def __init__(
-        self, buffer: object, width: int, height: int, fps: int, clock: Optional[Callable[[], int]] = None
+        self, buffer: Any, width: int, height: int, fps: int, clock: Optional[Callable[[], int]] = None
     ) -> None:
         if not (0 < width <= 1920 and 0 < height <= 1080 and 0 < fps <= 240):
             raise ValueError("Expected dimensions up to 1920x1080 and fps in 1..240")
@@ -82,7 +82,7 @@ class SharedFrameWriter:
         if view.readonly or not view.c_contiguous or view.nbytes < MAPPING_SIZE:
             view.release()
             raise ValueError("A writable full-size contiguous camera mapping is required")
-        self._buffer = view.cast("B")
+        self._buffer: Optional[memoryview] = view.cast("B")
         view.release()
         self.width, self.height, self.fps = width, height, fps
         self._clock = clock or (lambda: time.monotonic_ns() // 1_000_000)
@@ -90,6 +90,9 @@ class SharedFrameWriter:
         self._buffer[:HEADER_SIZE] = pack_header(Header(width, height, fps, stride=width * 4))
 
     def send(self, frame_bgr: np.ndarray) -> None:
+        buffer = self._buffer
+        if buffer is None:
+            raise ValueError("The shared frame writer is closed")
         if frame_bgr.dtype != np.uint8 or frame_bgr.shape != (self.height, self.width, 3):
             raise ValueError("Expected a uint8 BGR frame matching the opened camera size")
         bgra = np.empty((self.height, self.width, 4), dtype=np.uint8)
@@ -99,7 +102,7 @@ class SharedFrameWriter:
         payload = bgra.tobytes()
         beat = self._clock()
         odd = (self._sequence + 1) & 0xFFFFFFFFFFFFFFFF
-        self._buffer[:HEADER_SIZE] = pack_header(
+        buffer[:HEADER_SIZE] = pack_header(
             Header(
                 self.width,
                 self.height,
@@ -109,9 +112,9 @@ class SharedFrameWriter:
                 heartbeat_ms=beat,
             )
         )
-        self._buffer[HEADER_SIZE : HEADER_SIZE + len(payload)] = payload
+        buffer[HEADER_SIZE : HEADER_SIZE + len(payload)] = payload
         self._sequence = (odd + 1) & 0xFFFFFFFFFFFFFFFF
-        _SEQUENCE.pack_into(self._buffer, 32, self._sequence)
+        _SEQUENCE.pack_into(buffer, 32, self._sequence)
 
     def close(self, clear_heartbeat: bool = True) -> None:
         if self._buffer is not None:
@@ -153,12 +156,12 @@ class WindowsVirtualCameraSink:
     device = "MirrorLab Camera (experimental)"
 
     def __init__(self) -> None:
-        self._mapping = None
-        self._writer = None
-        self._api = None
-        self._handles = []
-        self._lock = None
-        self._producer = None
+        self._mapping: Optional[mmap.mmap] = None
+        self._writer: Optional[SharedFrameWriter] = None
+        self._api: Any = None
+        self._handles: List[int] = []
+        self._lock: Optional[int] = None
+        self._producer: Optional[int] = None
         self._owns_local = False
 
     def _acquire(self, handle: object, timeout: int = 2000) -> None:
@@ -175,7 +178,8 @@ class WindowsVirtualCameraSink:
             raise OutputError(reason)
         from ctypes import wintypes
 
-        api = ctypes.WinDLL("kernel32", use_last_error=True)
+        win_ctypes: Any = ctypes  # Windows-only attributes; mypy runs on every OS
+        api = win_ctypes.WinDLL("kernel32", use_last_error=True)
         api.OpenFileMappingW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
         api.OpenFileMappingW.restype = wintypes.HANDLE
         api.OpenMutexW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
@@ -196,17 +200,18 @@ class WindowsVirtualCameraSink:
             # OpenFileMapping, unlike mmap(tagname=...), cannot silently create.
             handle = api.OpenFileMappingW(0x0002, False, MAPPING_NAME)
             if not handle:
-                raise OSError(ctypes.get_last_error(), "Frame Server mapping is not active")
+                raise OSError(win_ctypes.get_last_error(), "Frame Server mapping is not active")
             self._handles.append(handle)
             for name in (MUTEX_NAME, PRODUCER_MUTEX_NAME):
                 handle = api.OpenMutexW(0x00100001, False, name)
                 if not handle:
-                    raise OSError(ctypes.get_last_error(), "Camera synchronization object missing")
+                    raise OSError(win_ctypes.get_last_error(), "Camera synchronization object missing")
                 self._handles.append(handle)
             self._lock = self._handles[1]
             self._acquire(self._handles[2], 0)
             self._producer = self._handles[2]
-            self._mapping = mmap.mmap(-1, MAPPING_SIZE, tagname=MAPPING_NAME, access=mmap.ACCESS_WRITE)
+            win_mmap: Any = mmap.mmap  # `tagname` exists only on Windows
+            self._mapping = win_mmap(-1, MAPPING_SIZE, tagname=MAPPING_NAME, access=mmap.ACCESS_WRITE)
             self._acquire(self._lock)
             try:
                 unpack_header(self._mapping)
