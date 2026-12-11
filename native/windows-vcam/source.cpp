@@ -408,7 +408,7 @@ public:
         CHECK(desc->GetMediaTypeHandler(&handler)); CHECK(handler->GetCurrentMediaType(&type));
         CHECK(descriptor_->GetMediaTypeHandler(&own)); CHECK(own->IsMediaTypeSupported(type.Get(), nullptr));
         CHECK(own->SetCurrentMediaType(type.Get()));
-        CHECK(events_->QueueEventParamUnk(announced_ ? MEUpdatedStream : MENewStream, GUID_NULL, S_OK, stream_.Get()));
+        CHECK(events_->QueueEventParamUnk(announced_ ? MEUpdatedStream : MENewStream, GUID_NULL, S_OK, static_cast<IMFMediaStream*>(stream_.Get())));
         announced_ = true;
         CHECK(stream_->Start(type.Get()));
         PROPVARIANT value{}; value.vt = VT_I8; value.hVal.QuadPart = 0;
