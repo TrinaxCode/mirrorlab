@@ -42,32 +42,73 @@ CHROMA_GREEN = (0, 177, 64)  # BGR
 
 
 class TemporalMask:
-    """Exponential smoothing of a person mask with a motion-aware release.
+    """Exponential smoothing of a probability mask with motion-adaptive release.
+
+    When the corresponding frame is supplied to :meth:`update`, local frame
+    luminance motion drives the adaptive release: static pixels keep full
+    ``smoothing`` (suppressing segmentation flicker), while pixels where the
+    frame changed a lot drop smoothing toward 0 to avoid ghosting. Without a
+    frame, falls back to mask-difference motion adaptation.
 
     Args:
         smoothing: Weight of the previous mask, in ``[0, 1)``. 0 disables smoothing.
+        motion_sensitivity: Gain mapping frame luminance change in ``[0, 1]`` to
+            smoothing release. Higher values react faster to subtle motion.
     """
 
-    def __init__(self, smoothing: float = 0.55) -> None:
+    def __init__(self, smoothing: float = 0.55, motion_sensitivity: float = 6.0) -> None:
         self.smoothing = float(min(max(smoothing, 0.0), 0.98))
+        self.motion_sensitivity = max(0.0, float(motion_sensitivity))
         self._previous: Optional[np.ndarray] = None
+        self._previous_luma: Optional[np.ndarray] = None
 
-    def update(self, mask: np.ndarray) -> np.ndarray:
+    @staticmethod
+    def _frame_luma(frame: np.ndarray, shape: Tuple[int, int]) -> np.ndarray:
+        height, width = shape
+        if frame.ndim == 3 and frame.shape[2] >= 3:
+            if frame.shape[:2] != (height, width):
+                interp = cv2.INTER_AREA if width < frame.shape[1] else cv2.INTER_LINEAR
+                frame = cv2.resize(frame, (width, height), interpolation=interp)
+            gray = cv2.cvtColor(frame[..., :3], cv2.COLOR_BGR2GRAY)
+        else:
+            gray = frame[..., 0] if frame.ndim == 3 else frame
+            if gray.shape[:2] != (height, width):
+                interp = cv2.INTER_AREA if width < gray.shape[1] else cv2.INTER_LINEAR
+                gray = cv2.resize(gray, (width, height), interpolation=interp)
+        luma = gray.astype(np.float32, copy=False)
+        if gray.dtype == np.uint8 or (luma.size > 0 and float(np.max(luma)) > 1.0):
+            luma = luma * (1.0 / 255.0)
+        return luma
+
+    def update(self, mask: np.ndarray, frame: Optional[np.ndarray] = None) -> np.ndarray:
         mask = mask.astype(np.float32, copy=False)
+        luma = self._frame_luma(frame, (mask.shape[0], mask.shape[1])) if frame is not None else None
         previous = self._previous
         if previous is None or previous.shape != mask.shape or self.smoothing == 0.0:
             self._previous = mask
+            self._previous_luma = luma
             return mask
-        # Where the new mask disagrees strongly with the old one, the subject
-        # moved: trust the new mask. Where they agree, average to remove shimmer.
-        change = np.abs(mask - previous)
-        weight = self.smoothing * (1.0 - np.clip(change * 2.0, 0.0, 1.0))
+
+        if luma is not None and self._previous_luma is not None and self._previous_luma.shape == luma.shape:
+            # Frame-driven motion adaptation: static regions cut model flicker,
+            # moving regions immediately trust the new mask without ghosting.
+            frame_diff = np.abs(luma - self._previous_luma)
+            frame_diff = cv2.boxFilter(frame_diff, cv2.CV_32F, (5, 5))
+            motion = np.clip(frame_diff * self.motion_sensitivity, 0.0, 1.0)
+        else:
+            # Fallback when called without a frame: adapt using mask delta.
+            change = np.abs(mask - previous)
+            motion = np.clip(change * 2.0, 0.0, 1.0)
+
+        weight = self.smoothing * (1.0 - motion)
         smoothed = weight * previous + (1.0 - weight) * mask
         self._previous = smoothed
+        self._previous_luma = luma
         return smoothed
 
     def reset(self) -> None:
         self._previous = None
+        self._previous_luma = None
 
 
 def blur_background(frame: np.ndarray, strength: int = 51, scale: float = 0.25) -> np.ndarray:
@@ -166,12 +207,20 @@ class BackgroundProcessor:
             self._temporal.reset()
 
     # ------------------------------------------------------------------ #
-    def apply(self, frame: np.ndarray, mask: Optional[np.ndarray]) -> np.ndarray:
+    def apply(
+        self,
+        frame: np.ndarray,
+        mask: Optional[np.ndarray],
+        *,
+        motion_frame: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
         """Return ``frame`` with the background treated according to the mode.
 
         ``mask`` is the person alpha in ``[0, 1]`` at **any** resolution, or ``None``
         when segmentation is unavailable. A low-resolution mask is cheaper end to
         end: temporal smoothing runs at mask size and the result is scaled up once.
+        ``motion_frame`` optionally supplies a pre-scaled frame at mask resolution
+        for motion-adaptive temporal smoothing (avoiding an extra resize).
         With ``None`` the **whole frame** is blurred rather than returned untouched
         (fail-closed).
         """
@@ -180,9 +229,10 @@ class BackgroundProcessor:
 
         if mask is None or mask.ndim != 2 or mask.size == 0:
             self.fail_closed_frames += 1
+            self._temporal.reset()  # never let pre-outage foreground bleed into recovery frames
             return blur_background(frame, max(self.blur_strength, 61))
 
-        alpha = self._temporal.update(mask)
+        alpha = self._temporal.update(mask, frame=motion_frame if motion_frame is not None else frame)
         if alpha.shape[:2] != frame.shape[:2]:
             alpha = cv2.resize(alpha, (frame.shape[1], frame.shape[0]), interpolation=cv2.INTER_LINEAR)
         return composite(frame, self._background_for(frame), alpha)

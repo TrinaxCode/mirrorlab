@@ -118,6 +118,37 @@ class TestPrefs:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
         assert prefs_path() == tmp_path / "mirrorlab" / "desktop.json"
 
+    def test_preset_output_device_tray_and_hotkeys_round_trip(self, tmp_path):
+        path = tmp_path / "desktop.json"
+        prefs = DesktopPrefs(
+            preset="meeting",
+            output="vcam",
+            output_device="/dev/video10",
+            close_to_tray=False,
+            hotkeys={
+                "privacy": "Ctrl+Shift+P",
+                "background_next": "Ctrl+Alt+B",
+                "camera_toggle": "Ctrl+Alt+C",
+            },
+        )
+        assert prefs.save(path)
+        loaded = DesktopPrefs.load(path)
+        assert loaded == prefs
+
+    def test_invalid_hotkeys_are_ignored_and_defaults_kept(self):
+        loaded = DesktopPrefs.from_mapping(
+            {
+                "hotkeys": {
+                    "privacy": "Ctrl+Shift+P",
+                    "background_next": 123,
+                    "unknown_action": "Ctrl+Alt+X",
+                }
+            }
+        )
+        assert loaded.hotkeys["privacy"] == "Ctrl+Shift+P"
+        assert loaded.hotkeys["background_next"] == "Ctrl+Alt+B"
+        assert "unknown_action" not in loaded.hotkeys
+
 
 # --------------------------------------------------------------------------- #
 # runner
@@ -256,6 +287,50 @@ class TestRunner:
         assert runner.error
         start_fake(runner)
         assert runner.error is None
+
+    def test_runner_exposes_health_snapshot(self, runner):
+        from mirrorlab.studio.state import HealthIssue
+
+        assert runner.health() == ()
+        start_fake(runner)
+        assert wait_for(lambda: runner.has_frame)
+        issue = HealthIssue("camera_lost", "error", "Camera stalled.", "Reconnect camera.")
+        runner._session.state.report_issue(issue)
+        assert runner.health() == (issue,)
+
+    def test_runner_passes_output_device_and_native_to_open_sink(self, runner, monkeypatch):
+        from mirrorlab.desktop import runner as runner_module
+
+        opened = []
+
+        def fake_open_sink(kind, device=None):
+            opened.append((kind, device))
+            return MemorySink()
+
+        monkeypatch.setattr(runner_module, "open_sink", fake_open_sink)
+        runner.start(
+            make_settings(),
+            output="vcam",
+            output_device="/dev/video10",
+            synthetic=True,
+            perception=FakePerception(),
+            segmenter=FakeSegmenter(),
+        )
+        assert wait_for(lambda: runner.has_frame)
+        assert runner.stop(timeout=5.0)
+        assert opened == [("vcam", "/dev/video10")]
+
+        opened.clear()
+        runner.start(
+            make_settings(),
+            output="native",
+            synthetic=True,
+            perception=FakePerception(),
+            segmenter=FakeSegmenter(),
+        )
+        assert wait_for(lambda: runner.has_frame)
+        assert runner.stop(timeout=5.0)
+        assert opened == [("native", None)]
 
 
 def test_settings_built_by_the_window_are_valid():

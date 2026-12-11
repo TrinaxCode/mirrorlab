@@ -301,21 +301,66 @@ A maintainer will look for, in this order:
 
 ---
 
-## The desktop app, the website and translations
+## The desktop app, the website, native camera and translations
 
 - **Desktop app** (`src/mirrorlab/desktop/`): the window never touches the camera or the
   pipeline directly; it sends the same actions as `mirrorlab ctl` through `StudioRunner`. Run it
   with `mirrorlab desktop --synthetic --output none` to work without a camera, and keep the logic
-  you add testable without a display (see `tests/test_desktop.py`). Packaging is described in
+  you add testable without a display (see `tests/test_desktop.py` and
+  `tests/test_desktop_features.py`). Packaging is described in
   [packaging/README.md](packaging/README.md) and [docs/DESKTOP.md](docs/DESKTOP.md).
-- **Website** (`web/`): `npm install`, then `npm run dev`. Before a pull request run
-  `npm run lint && npm run typecheck && npm test && npm run build` in `web/`. Both languages
-  must stay in step, and anything interactive needs a keyboard path and respect for
-  `prefers-reduced-motion`.
 - **Translations**: see [docs/TRANSLATING.md](docs/TRANSLATING.md). Wording fixes are among the
   friendliest first contributions; a new language is a real change, so open an issue first.
 - **Decisions** that change a promise to users (privacy, the licence boundary, packaging) are
   written up in [docs/adr/](docs/adr/) and discussed before the code. See [GOVERNANCE.md](GOVERNANCE.md).
+
+### Website (Astro)
+
+The website in [`web/`](web/) is a static [Astro](https://astro.build) site with the browser
+demo mounted as a React island (requires Node 22.23.4 or later; see [web/README.md](web/README.md)).
+
+```bash
+cd web
+npm install
+npm run dev        # local Astro dev server
+npm test           # Vitest unit tests (jsdom, no camera, no network)
+npm run lint       # ESLint
+npm run typecheck  # astro check
+npm run build      # astro check + static build into dist/
+npm run preview    # serve dist/ locally
+```
+
+Before opening a PR that touches `web/`, run `npm run lint && npm run typecheck && npm test && npm run build`.
+Spanish (`/`) and English (`/en/`) copy must stay in sync (enforced by `tables.test.ts`),
+interactive elements need keyboard support and respect for `prefers-reduced-motion`, and
+`firebase.json` forbids inline scripts (Astro's emitted scripts are externalised at build time
+by `src/integrations/externalize-inline-scripts.ts`).
+
+### Native Windows 11 virtual camera
+
+The experimental native Windows 11 camera in [`native/windows-vcam/`](native/windows-vcam/) is
+an MIT-licensed C++ COM Media Foundation source (`MFCreateVirtualCamera`) fed from Python via
+`src/mirrorlab/studio/mfcam.py`. Building the C++ binaries requires Windows 11 (build 22000+),
+Visual Studio 2022 C++ desktop tools, CMake 3.24+ and a Windows 11 SDK (10.0.22000 or newer).
+
+From a Developer PowerShell:
+
+```powershell
+cmake -S native/windows-vcam -B build-vcam -A x64       # or -A ARM64 in a separate build dir
+cmake --build build-vcam --config Release --parallel
+```
+
+The Python shared-memory transport tests run headlessly on any OS:
+
+```bash
+PYTEST_HEADLESS=1 pytest tests/test_mfcam.py -q
+```
+
+`.github/workflows/windows-vcam.yml` compiles both `x64` and `ARM64` in CI and uploads
+experimental artifacts. Keep this code strictly MIT (never copy GPL or proprietary snippets);
+see [native/windows-vcam/README.md](native/windows-vcam/README.md) and
+[native/windows-vcam/PROTOCOL.md](native/windows-vcam/PROTOCOL.md) for the shared-memory
+protocol, install/uninstall steps and hardware acceptance checklist.
 
 ## Licence of contributions
 

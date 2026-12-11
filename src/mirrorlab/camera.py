@@ -24,14 +24,17 @@ where no camera exists — it renders a moving test pattern plus an animated
 
 from __future__ import annotations
 
+import json
 import platform
+import re
+import subprocess
 import sys
 import threading
 import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
@@ -46,8 +49,12 @@ __all__ = [
     "VideoFileSource",
     "available_backends",
     "backend_priority",
+    "camera_names",
     "list_cameras",
     "open_camera",
+    "parse_linux_cameras",
+    "parse_macos_cameras",
+    "parse_windows_cameras",
     "probe_backends",
 ]
 
@@ -109,6 +116,7 @@ class CameraInfo:
     height: int
     fps: float
     source: str = "camera"
+    name: str = ""
 
     def describe(self) -> str:
         return (
@@ -217,6 +225,7 @@ def camera_troubleshooting(index: int = 0) -> str:
 
 def list_cameras(max_index: int = 8) -> List[CameraInfo]:
     """Probe camera indices ``0..max_index-1`` and describe the working ones."""
+    names = camera_names()
     found: List[CameraInfo] = []
     for index in range(max_index):
         for name in backend_priority("auto"):
@@ -229,11 +238,202 @@ def list_cameras(max_index: int = 8) -> List[CameraInfo]:
                         width=int(cap.get(cv2.CAP_PROP_FRAME_WIDTH) or 640),
                         height=int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT) or 480),
                         fps=float(cap.get(cv2.CAP_PROP_FPS) or 30.0),
+                        name=names.get(index, ""),
                     )
                 )
                 cap.release()
                 break
     return found
+
+
+# --------------------------------------------------------------------------- #
+# Human-readable camera names (best effort, zero extra dependencies)
+# --------------------------------------------------------------------------- #
+_SYSFS_VIDEO4LINUX = Path("/sys/class/video4linux")
+_VIDEO_NODE_RE = re.compile(r"^video(\d+)$")
+_VIRTUAL_NAME_HINTS = ("loopback", "dummy", "virtual", "mirrorlab")
+
+
+def _is_virtual_camera_name(name: str, card_label: str = "MirrorLab") -> bool:
+    lowered = name.strip().lower()
+    if not lowered:
+        return True
+    label = card_label.strip().lower()
+    if label and lowered == label:
+        return True
+    return any(hint in lowered for hint in _VIRTUAL_NAME_HINTS)
+
+
+def _is_v4l2_loopback(entry: Path) -> bool:
+    device = entry / "device"
+    try:
+        driver = device / "driver"
+        if driver.exists() and "v4l2loopback" in driver.resolve().name.lower():
+            return True
+    except OSError:
+        pass
+    try:
+        uevent = (device / "uevent").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    for line in uevent.splitlines():
+        key, _, value = line.partition("=")
+        if key.strip() == "DRIVER" and "v4l2loopback" in value.strip().lower():
+            return True
+    return False
+
+
+def parse_macos_cameras(output: str) -> Dict[int, str]:
+    """Parse ``system_profiler SPCameraDataType -json`` output into ``{index: name}``."""
+    if not output or not output.strip():
+        return {}
+    try:
+        payload = json.loads(output)
+    except ValueError:
+        return {}
+    if not isinstance(payload, dict):
+        return {}
+    items = payload.get("SPCameraDataType")
+    if not isinstance(items, list):
+        return {}
+    result: Dict[int, str] = {}
+    index = 0
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("_name") or "").strip()
+        if not name:
+            continue
+        result[index] = name
+        index += 1
+    return result
+
+
+def parse_linux_cameras(
+    sysfs_root: Optional[Path] = None,
+    *,
+    card_label: str = "MirrorLab",
+) -> Dict[int, str]:
+    """Read real V4L2 capture camera names from sysfs, skipping loopback/virtual outputs."""
+    root = _SYSFS_VIDEO4LINUX if sysfs_root is None else Path(sysfs_root)
+    if not root.is_dir():
+        return {}
+
+    numbered: List[Tuple[int, Path]] = []
+    for entry in root.iterdir():
+        match = _VIDEO_NODE_RE.match(entry.name)
+        if match:
+            numbered.append((int(match.group(1)), entry))
+    numbered.sort(key=lambda item: item[0])
+
+    result: Dict[int, str] = {}
+    seen_primary_names: set[str] = set()
+    for index, entry in numbered:
+        try:
+            name = (entry / "name").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            continue
+        if _is_virtual_camera_name(name, card_label=card_label) or _is_v4l2_loopback(entry):
+            continue
+        node_index = ""
+        try:
+            node_index = (entry / "index").read_text(encoding="utf-8", errors="replace").strip()
+        except OSError:
+            node_index = ""
+        if node_index and node_index != "0" and name in seen_primary_names:
+            # Modern Linux kernels expose a metadata node (index=1) next to the capture node.
+            continue
+        if node_index == "0":
+            seen_primary_names.add(name)
+        result[index] = name
+    return result
+
+
+def parse_windows_cameras(output: str) -> Dict[int, str]:
+    """Parse PowerShell camera enumeration output (JSON or lines) into ``{index: name}``."""
+    if not output or not output.strip():
+        return {}
+    raw_names: List[str] = []
+    stripped = output.strip()
+    if stripped.startswith(("[", '"')):
+        try:
+            parsed = json.loads(stripped)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, str):
+            raw_names = [parsed]
+        elif isinstance(parsed, list):
+            raw_names = [str(item) for item in parsed if isinstance(item, str)]
+    if not raw_names:
+        raw_names = [line.strip() for line in stripped.splitlines() if line.strip()]
+
+    result: Dict[int, str] = {}
+    index = 0
+    for name in raw_names:
+        cleaned = name.strip()
+        if not cleaned or _is_virtual_camera_name(cleaned):
+            continue
+        result[index] = cleaned
+        index += 1
+    return result
+
+
+def _run_camera_probe(command: List[str], timeout: float = 5.0) -> str:
+    kwargs: Dict[str, object] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+        "check": False,
+    }
+    if sys.platform == "win32":  # pragma: no cover - Windows only
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        completed = subprocess.run(command, **kwargs)  # type: ignore[call-overload]
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if completed.returncode != 0:
+        return ""
+    return completed.stdout or ""
+
+
+def camera_names(
+    *,
+    system: Optional[str] = None,
+    command_output: Optional[str] = None,
+    sysfs_root: Optional[Path] = None,
+    card_label: str = "MirrorLab",
+) -> Dict[int, str]:
+    """Return ``{camera_index: human_name}`` for the current OS, best effort.
+
+    Never raises: returns ``{}`` when the OS cannot be queried so callers can
+    fall back to ``Camera N``. Tests may inject ``system``, ``command_output``
+    or ``sysfs_root``.
+    """
+    target = system or platform.system()
+    if target == "Darwin":
+        output = (
+            command_output
+            if command_output is not None
+            else _run_camera_probe(["system_profiler", "SPCameraDataType", "-json"], timeout=5.0)
+        )
+        return parse_macos_cameras(output)
+    if target == "Linux":
+        return parse_linux_cameras(sysfs_root, card_label=card_label)
+    if target == "Windows":
+        if command_output is None:
+            ps_script = (
+                "Get-CimInstance Win32_PnPEntity "
+                "-Filter \"PNPClass='Camera' OR PNPClass='Image'\" "
+                "| Select-Object -ExpandProperty Name | ConvertTo-Json"
+            )
+            output = _run_camera_probe(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+                timeout=4.0,
+            )
+        else:
+            output = command_output
+        return parse_windows_cameras(output)
+    return {}
 
 
 # --------------------------------------------------------------------------- #

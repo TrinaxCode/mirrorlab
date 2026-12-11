@@ -22,6 +22,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -38,6 +39,7 @@ __all__ = [
     "ensure_model",
     "ensure_models",
     "find_model",
+    "last_download_error",
     "list_model_status",
     "model_search_paths",
     "models_dir",
@@ -287,10 +289,30 @@ def ensure_model(
     if not auto_download:
         return None
     try:
-        return download_model(key, progress=progress)
+        path = download_model(key, progress=progress)
     except (OSError, KeyError) as exc:
         log.warning("Model %s unavailable (%s). Continuing with reduced features.", key, exc)
+        with _errors_lock:
+            _download_errors[key] = str(exc)
         return None
+    with _errors_lock:
+        _download_errors.pop(key, None)
+    return path
+
+
+#: Why the most recent automatic download of each model failed (cleared on success).
+_download_errors: Dict[str, str] = {}
+_errors_lock = threading.Lock()
+
+
+def last_download_error(key: str) -> Optional[str]:
+    """The message of the last failed :func:`ensure_model` download of ``key``, or ``None``.
+
+    Lets a caller that only got ``None`` back (for example the segmenter) tell the
+    user *why* a model is missing instead of a bare "not cached".
+    """
+    with _errors_lock:
+        return _download_errors.get(key)
 
 
 def ensure_models(keys: List[str], auto_download: bool = True) -> Dict[str, Optional[Path]]:

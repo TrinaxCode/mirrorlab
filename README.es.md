@@ -32,21 +32,59 @@ ventanas que buscar en medio de una reunión.
 
 ---
 
+## Novedades en 3.0
+
+- **Núcleo de estudio más fiable:** las excepciones del pipeline ya no detienen la salida de la
+  cámara, una cámara perdida se reabre en un hilo en segundo plano con retroceso exponencial,
+  las máscaras de segmentación obsoletas fallan de forma segura tras 5 fotogramas fallidos o
+  0,5 s, los problemas en tiempo de ejecución se notifican como incidencias de salud
+  estructuradas, y Linux detecta los dispositivos `v4l2loopback` creados con
+  `card_label="MirrorLab"`.
+- **Aplicación de escritorio mejorada:** preajustes en un clic que respetan `studio.json`,
+  nombres reales de cámara del sistema operativo con actualización, selector de dispositivo de
+  salida en Linux y Windows 11, insignias de salud integradas con diálogo *Cómo solucionarlo*,
+  cierre sin bloqueos, y bandeja del sistema + atajos globales opcionales mediante
+  `pip install "mirrorlab[desktop-extras]"` ([docs/DESKTOP.md](docs/DESKTOP.md)).
+- **Máscara de persona más nítida y benchmark público:** preservación de probabilidad suave,
+  cierre de huecos solo en el núcleo, poda de fragmentos para varias personas, filtro guiado
+  por luminancia rápido, suavizado temporal adaptable al movimiento, modelo opcional
+  `multiclass` y un script de benchmark reproducible ([docs/BENCHMARK.md](docs/BENCHMARK.md)).
+- **Cámara virtual nativa experimental para Windows 11:** backend con licencia MIT basado en
+  `MFCreateVirtualCamera` (`native/windows-vcam/`) sin OBS ni dependencias GPL — compilado en
+  CI para x64 y ARM64, aún sin firma de código ni validación en hardware.
+- **Sitio web reconstruido en Astro y manifiestos de distribución:** sitio estático más rápido
+  con descargas con detección de SO, guías de instalación por sistema y demo en el navegador
+  como isla React en [mirrorlabapp.web.app](https://mirrorlabapp.web.app/), además de
+  plantillas listas para enviar de Homebrew Cask, winget y Flathub en `packaging/`.
+
+---
+
 ## Descarga
 
 Descarga el instalador de tu sistema desde la
-[última versión](https://github.com/TrinaxCode/mirrorlab/releases/latest). Cada versión publica
-el SHA-256 de todos los archivos en `SHA256SUMS.txt`.
+[última versión](https://github.com/TrinaxCode/mirrorlab/releases/latest) o desde el
+[sitio web de MirrorLab](https://mirrorlabapp.web.app/download/) (con detección automática del
+sistema y guías por plataforma). Cada versión publica el SHA-256 de todos los archivos en
+`SHA256SUMS.txt`.
 
 | Sistema | Archivo | Notas |
 | --- | --- | --- |
-| **Windows 10+** (64 bits) | `MirrorLab-<versión>-windows-setup.exe`, o `…-windows-portable.zip` | Instala [OBS Studio](https://obsproject.com) para que Zoom, Meet y Teams tengan una *OBS Virtual Camera* que elegir. |
+| **Windows 10+** (64 bits) | `MirrorLab-<versión>-windows-setup.exe`, o `…-windows-portable.zip` | Instala [OBS Studio](https://obsproject.com) para usar *OBS Virtual Camera*. En **Windows 11**, también existe una **cámara virtual nativa experimental** (sin OBS) en [`native/windows-vcam/`](native/windows-vcam/README.md) y en los artefactos de CI (sin firma y aún sin validación en hardware). |
 | **macOS 12+** (Apple silicon) | `MirrorLab-<versión>-macos-arm64.dmg` | Aún sin notarizar: la primera vez, clic derecho sobre la app y *Abrir*. Necesita OBS 30+ para la cámara. |
 | **Linux** (Ubuntu 22.04+, x86-64) | `mirrorlab_<versión>_amd64.deb`, o `MirrorLab-<versión>-linux-x86_64.tar.gz` | Para la cámara virtual: `sudo apt install v4l2loopback-dkms`. |
 
-Abre **MirrorLab**, pulsa *Encender cámara*, elige un fondo y selecciona **MirrorLab** como
-cámara en tu videollamada. Si falta algo (un controlador de cámara virtual, el permiso de
-cámara), la app te dice qué hacer en lugar de fallar en silencio.
+> **Manifiestos de gestores de paquetes listos, aún no publicados.** Las plantillas para
+> **Homebrew Cask** (`packaging/homebrew/`), **winget** (`packaging/winget/`) y **Flathub**
+> (`packaging/flatpak/`) están listas en este repositorio (ver
+> [packaging/README.md](packaging/README.md)), pero todavía no se han enviado a los
+> repositorios oficiales.
+
+Abre **MirrorLab**, elige un **preajuste** (*Reunión*, *Stream*, *Privacidad*, *Limpio* o tus
+propios perfiles de `studio.json`), pulsa *Encender cámara* y selecciona **MirrorLab** como
+cámara en tu videollamada. La app muestra los nombres reales de las cámaras del sistema, un
+selector de dispositivo de salida en Linux y Windows 11, e insignias de salud con un diálogo
+*Cómo solucionarlo* cuando falta algo o algún componente se degrada, en lugar de fallar en
+silencio.
 
 <p align="center">
   <img src="docs/media/desktop-live-es.png" alt="La ventana de MirrorLab con la vista previa en vivo y los controles de fondo, mejoras, privacidad, reacciones y salida" width="760">
@@ -54,11 +92,15 @@ cámara), la app te dice qué hacer en lugar de fallar en silencio.
 
 > **Licencia de los binarios.** Los instaladores incluyen `pyvirtualcam` (GPL-2.0), así que las
 > **descargas se distribuyen bajo GPL-2.0**. El código fuente de este repositorio sigue siendo
-> MIT, y el extra `vcam` sigue siendo opcional si instalas desde el código. Detalles en
+> MIT, y tanto el extra `vcam` (GPL-2.0) como `desktop-extras` (LGPL-3.0, para bandeja del
+> sistema y atajos globales) siguen siendo opcionales si instalas desde el código. Detalles en
 > [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 La app también está disponible como comando (ver [docs/DESKTOP.md](docs/DESKTOP.md)): `mirrorlab desktop` (o `mirrorlab-studio`) abre la
-misma ventana desde una instalación desde el código.
+misma ventana desde una instalación desde el código. Instala
+`pip install "mirrorlab[desktop-extras]"` para habilitar el icono opcional en la bandeja del
+sistema y los atajos globales (`Ctrl+Alt+P` privacidad, `Ctrl+Alt+B` siguiente fondo,
+`Ctrl+Alt+C` encender/apagar cámara).
 
 ---
 
@@ -75,10 +117,12 @@ manos libres y el teclado no, por lo que los efectos se controlan con gestos de 
 tiempo de sostenimiento (para que un gesto hecho mientras conversas no active nada) y con un
 comando `ctl` que puedes asignar a cualquier atajo de teclado.
 
-No pretende superar en acabado a las aplicaciones dedicadas. La
-máscara de la persona proviene de un modelo pequeño y rápido en lugar de una red de matting, y
-en Windows y macOS sigues necesitando OBS instalado para proporcionar el dispositivo de cámara.
-Consulta [Limitaciones](#limitaciones).
+No pretende superar en acabado a las aplicaciones dedicadas. La máscara de la persona se
+ejecuta en CPU sin una red pesada de matting (combinando un filtro de bordes guiado por
+luminancia con el modelo predeterminado rápido `selfie` o el opcional `multiclass`), y en
+Windows 10 y macOS sigues necesitando OBS instalado para proporcionar el dispositivo de cámara
+(Windows 11 también dispone de una cámara virtual nativa experimental sin OBS). Consulta
+[Limitaciones](#limitaciones).
 
 ---
 
@@ -91,19 +135,25 @@ git clone https://github.com/TrinaxCode/mirrorlab.git
 cd mirrorlab
 python3 -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
 pip install -e ".[vcam]"
+# Opcional: icono en la bandeja del sistema y atajos globales (LGPL-3.0, carga diferida)
+pip install -e ".[desktop-extras]"
 mirrorlab doctor
 ```
 
-`doctor` revisa Python, OpenCV y MediaPipe, qué modelos están en caché y si hay una cámara
-virtual disponible, e imprime el comando exacto para cualquier cosa que falte. La primera
-ejecución descarga unos 12 MB de modelos.
+`mirrorlab doctor` revisa Python, OpenCV y MediaPipe, qué modelos están en caché y si hay una
+cámara virtual disponible, e imprime el comando exacto para cualquier cosa que falte. Ejecuta
+`mirrorlab doctor --json` al abrir un reporte de error; en la aplicación de escritorio, los
+problemas en ejecución también aparecen como insignias de salud con un diálogo *Cómo
+solucionarlo*. La primera ejecución descarga unos 12 MB de modelos.
 
 > **Todavía no está en PyPI.** Instala desde el código fuente como se indica arriba. La
 > publicación en PyPI está en el [roadmap](ROADMAP.md).
 
-El extra `vcam` instala [pyvirtualcam](https://github.com/letmaik/pyvirtualcam), que es
-**GPL-2.0**, por lo que es opcional y nunca se instala por defecto. Sin él todo funciona,
-excepto el último paso, publicar en una cámara (`--output none` aún te permite previsualizar).
+El extra `vcam` instala [pyvirtualcam](https://github.com/letmaik/pyvirtualcam) (**GPL-2.0**),
+y `desktop-extras` instala `pystray` y `pynput` (**LGPL-3.0**). Ambos son opcionales y nunca se
+instalan por defecto ni con `all`. Sin `vcam` todo funciona, excepto publicar en una cámara de
+`pyvirtualcam` (`--output none` aún te permite previsualizar, y Windows 11 cuenta además con la
+cámara nativa experimental con licencia MIT).
 
 El sistema operativo también necesita un dispositivo de cámara virtual:
 
@@ -111,7 +161,7 @@ El sistema operativo también necesita un dispositivo de cámara virtual:
 | --- | --- |
 | **Linux** | `sudo apt install v4l2loopback-dkms` y luego `sudo modprobe v4l2loopback devices=1 video_nr=10 card_label="MirrorLab" exclusive_caps=1` |
 | **macOS** | Instala [OBS Studio](https://obsproject.com) 30+, haz clic en *Start Virtual Camera* y luego en *Stop Virtual Camera* una vez, y cierra OBS. |
-| **Windows** | Instala [OBS Studio](https://obsproject.com) (proporciona la *OBS Virtual Camera*). |
+| **Windows** | Instala [OBS Studio](https://obsproject.com) (*OBS Virtual Camera*), o en **Windows 11** prueba la cámara virtual nativa experimental ([`native/windows-vcam/README.md`](native/windows-vcam/README.md), sin OBS, sin firma y aún sin validación en hardware). |
 
 Las instrucciones completas por plataforma, incluidos los permisos de cámara, están en
 [docs/STUDIO.md](docs/STUDIO.md#setting-up-a-virtual-camera).
@@ -159,12 +209,13 @@ de ignorarse en silencio.
 
 | | |
 | --- | --- |
-| **Fondo** | `blur`, `replace` (tu imagen), `green` o `black`, con una máscara suavizada en el tiempo para que el contorno no parpadee |
+| **Fondo** | `blur`, `replace` (tu imagen), `green` o `black`, con filtro de bordes suave guiado por luminancia, suavizado temporal adaptable al movimiento, soporte para varias personas y modelo opcional `multiclass` ([docs/BENCHMARK.md](docs/BENCHMARK.md)) |
 | **Encuadre automático** | Paneo y zoom virtuales suaves que mantienen tu rostro en el tercio superior; zona muerta, zoom acotado, vuelve gradualmente cuando te vas |
 | **Luz de estudio** | Exposición medida sobre tu rostro y no sobre la habitación, para que una ventana luminosa no te deje oscuro |
 | **Obturador de privacidad** | Bajo demanda, por gesto, o automáticamente cuando sales del encuadre |
 | **Reacciones** | Íconos de pulgar arriba, corazón y OK flotan sobre la imagen, activados con gestos de la mano |
 | **Gestos** | Posturas de la mano con confirmación por sostenimiento, asignadas a cualquiera de las acciones anteriores |
+| **App de escritorio** | Vista previa en vivo, preajustes en un clic (`studio.json`), nombres reales de cámaras, selector de salida, insignias de salud, y bandeja del sistema + atajos globales opcionales vía `desktop-extras` ([docs/DESKTOP.md](docs/DESKTOP.md)) |
 
 ### Gestos predeterminados
 
@@ -188,8 +239,9 @@ verifican ([detalles](docs/STUDIO.md#privacy-model)):
 
 - **Nada sale de la máquina.** El único acceso a la red es la descarga única de modelos.
 - **Los efectos de fondo fallan de forma segura.** Si la máscara de la persona no está
-  disponible, todo el fotograma se desenfoca. Tu habitación nunca pasa sin filtro mientras
-  crees que está oculta.
+  disponible — o si la inferencia falla durante más de 5 fotogramas consecutivos o 0,5 s —,
+  todo el fotograma se desenfoca. Tu habitación nunca pasa sin filtro mientras crees que está
+  oculta.
 - **Un obturador cerrado no muestra píxeles de la cámara** (en los modos `card` y `black`
   predeterminados).
 - **Una cámara perdida nunca se congela en tu última imagen.** Tras 1,5 s sin fotogramas, la
@@ -212,7 +264,10 @@ fotogramas cada una sobre una entrada fija; el presupuesto de 30 fps es de 33 ms
 | `--profile clean` (passthrough) | 30.0 fps | 2.7 ms / 4 ms |
 
 Mide el tuyo con el comando de [docs/STUDIO.md](docs/STUDIO.md#performance), que también
-indica qué reducir en una máquina más lenta.
+indica qué reducir en una máquina más lenta. Para consultar las mediciones de calidad y
+segmentación de máscara (`selfie` frente a `multiclass` en los modos `raw`, `legacy`, `guided`
+y `guided+temporal`), consulta [docs/BENCHMARK.md](docs/BENCHMARK.md) o ejecuta
+`python scripts/bench_mask.py --synthetic --frames 60`.
 
 ---
 
@@ -223,15 +278,18 @@ Cosas que son ciertas hoy, para que no las descubras en plena reunión:
 - **La versión para macOS es solo para Apple silicon y no está notarizada**, y los instaladores
   de Windows y macOS los produce y verifica con una prueba de humo el CI, no a mano en cada
   versión.
-- **Windows y macOS necesitan OBS instalado** para proporcionar el dispositivo de cámara. Es
-  un límite de la biblioteca subyacente, algo que MirrorLab no puede eliminar.
+- **Windows 10 y macOS necesitan OBS instalado** para proporcionar el dispositivo de cámara.
+  Windows 11 dispone además de una cámara virtual nativa experimental con licencia MIT
+  (`native/windows-vcam/`) que no necesita OBS, pero carece de firma y aún no ha sido validada
+  en hardware con Windows.
 - **La salida de la cámara virtual se prueba con mocks y, para todo lo anterior a ella, con una
-  cámara real; no se ejercita contra un dispositivo real de `v4l2loopback` u OBS en CI.** Si
-  falla en tu configuración, la salida de `mirrorlab doctor` en un issue es la vía más rápida
-  hacia una solución.
-- **La máscara proviene de un modelo pequeño.** El segmentador de selfies de MediaPipe es
-  rápido y bueno para una vista de cabeza y hombros. El movimiento rápido de las manos y el
-  cabello pueden mostrar un halo en el borde.
+  cámara real; no se ejercita contra un dispositivo real de `v4l2loopback`, OBS o Windows Frame
+  Server en CI.** Si falla en tu configuración, la salida de `mirrorlab doctor` en un issue es
+  la vía más rápida hacia una solución.
+- **La máscara está optimizada para CPU.** El refinamiento suave guiado por luminancia y el
+  modelo opcional `multiclass` mejoran los bordes ([docs/BENCHMARK.md](docs/BENCHMARK.md)), pero
+  el movimiento rápido de las manos y el cabello fino aún pueden mostrar halos en comparación
+  con una red de matting en GPU.
 - **El encuadre automático es un recorte digital**, por lo que acercar cuesta resolución.
   `max_zoom` lo acota.
 - **Sin audio.** La supresión de ruido del micrófono es un problema distinto y queda fuera del
@@ -246,8 +304,9 @@ Cosas que son ciertas hoy, para que no las descubras en plena reunión:
 **El playground** (`mirrorlab play`) es el MirrorLab original: una ventana en vivo con 54
 filtros de video encadenables, 15 efectos de RA, 18 expresiones faciales y 22 gestos de la
 mano. Comparte el código de percepción con el estudio y está documentado en
-[docs/PLAYGROUND.md](docs/PLAYGROUND.md). **La demo en el navegador** en [`web/`](web/) ejecuta
-un subconjunto de las mismas ideas del lado del cliente, en
+[docs/PLAYGROUND.md](docs/PLAYGROUND.md). **El sitio web y la demo en el navegador** en
+[`web/`](web/) están construidos con Astro (portada estática, descargas con detección de SO,
+guías por plataforma y la demo del lado del cliente como isla React), alojados en
 [mirrorlabapp.web.app](https://mirrorlabapp.web.app/) (Firebase Hosting; español en `/`, inglés
 en `/en/`). La analítica está desactivada hasta que la aceptes.
 
@@ -270,14 +329,18 @@ Para construir los instaladores tú mismo, consulta [packaging/README.md](packag
 
 ```
 src/mirrorlab/
-├── desktop/       la app Tkinter: ventana, hilo de ejecución, preferencias, autocomprobación
-├── studio/        la cámara virtual: configuración, estado, pipeline, efectos, control, sesión
-├── detectors/     rostro / manos / segmentación de MediaPipe tras una escalera de respaldo
+├── desktop/       la app Tkinter: ventana, hilo de ejecución, preajustes/dispositivos, bandeja, atajos, autocomprobación
+├── studio/        la cámara virtual: configuración, estado/salud, pipeline, efectos, control, sesión, mfcam
+├── detectors/     rostro / manos / segmentación de MediaPipe (selfie y multiclass, filtro guiado)
 ├── gestures.py    22 gestos de la mano a partir de reglas geométricas explicables
 ├── actions.py     gesto → acción con voto por mayoría, tiempo de sostenimiento y liberación
-├── camera.py      backends de captura por SO, lector con hilos que descarta lo más reciente
+├── camera.py      backends de captura por SO, nombres reales de cámaras, lector con hilos
 ├── filters/ effects/ render/ app.py     el playground
 └── cli.py         comando `mirrorlab`
+native/windows-vcam/   cámara virtual nativa experimental para Windows 11 con licencia MIT (C++ / Media Foundation)
+packaging/             receta PyInstaller, instaladores, plantillas de manifiestos Homebrew/winget/Flathub
+scripts/bench_mask.py  benchmark público en CPU para modelos de segmentación y refinamiento de máscara
+web/                   sitio web en Astro e isla de demo en el navegador (español e inglés)
 ```
 
 ---
@@ -307,9 +370,9 @@ decisiones quedan por escrito.
 El código de MirrorLab es **MIT**. Está construido sobre [MediaPipe](https://ai.google.dev/edge/mediapipe)
 (Apache-2.0), [OpenCV](https://opencv.org/) (Apache-2.0) y [NumPy](https://numpy.org/)
 (BSD-3). Los modelos de rostro, manos y segmentación se **descargan en tiempo de ejecución, nunca
-se redistribuyen**, y conservan los términos de sus editores. `pyvirtualcam` (GPL-2.0) es un
-extra opcional que instalas tú. El inventario completo está en
-[THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
+se redistribuyen**, y conservan los términos de sus editores. `pyvirtualcam` (GPL-2.0, extra
+`vcam`) y `pystray` / `pynput` (LGPL-3.0, extra `desktop-extras`) son extras opcionales que
+instalas tú. El inventario completo está en [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
 
 Para citar, usa [CITATION.cff](CITATION.cff). Los reportes de seguridad se envían a través de
 [SECURITY.md](SECURITY.md). Contribuciones: [CONTRIBUTING.md](CONTRIBUTING.md) y el

@@ -1,0 +1,47 @@
+---
+import Mark from "./Mark.astro";
+import { COPY } from "../../content/site-copy";
+import { STRINGS, nextLang, type Lang } from "../../lib/i18n";
+import { routeFor, type Page } from "../../lib/seo";
+import { REPO_URL, SITE_NAME } from "../../lib/site";
+
+interface Props {
+  lang: Lang;
+  page: Page | null;
+}
+
+const { lang, page } = Astro.props;
+const copy = COPY[lang];
+const other = nextLang(lang);
+const links = ["download", "guide", "demo"] as const;
+---
+
+<header class="sticky top-0 z-40 border-b border-line bg-paper/90 backdrop-blur-md">
+  <div class="wrap flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
+    <a href={routeFor("home", lang)} class="flex min-h-11 items-center gap-2.5">
+      <Mark />
+      <span class="heading text-xl">{SITE_NAME}</span>
+    </a>
+    <nav aria-label={copy.nav.label} class="order-last flex w-full gap-1 sm:order-none sm:ml-4 sm:w-auto">
+      {
+        links.map((item) => (
+          <a class="nav-link" href={routeFor(item, lang)} aria-current={page === item ? "page" : undefined}>
+            {copy.nav[item]}
+          </a>
+        ))
+      }
+    </nav>
+    <div class="ml-auto flex items-center gap-1">
+      <a class="nav-link" href={REPO_URL} rel="noreferrer noopener">{copy.nav.repo}</a>
+      <a
+        class="btn btn-quiet btn-sm"
+        href={routeFor(page ?? "home", other)}
+        hreflang={other}
+        lang={other}
+        aria-label={STRINGS[other].name}
+      >
+        {other.toUpperCase()}
+      </a>
+    </div>
+  </div>
+</header>

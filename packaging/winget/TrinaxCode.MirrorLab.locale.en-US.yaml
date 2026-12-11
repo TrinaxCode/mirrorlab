@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: TrinaxCode.MirrorLab
+PackageVersion: 3.0.0
+PackageLocale: en-US
+Publisher: TrinaxCode
+PublisherUrl: https://github.com/TrinaxCode
+PublisherSupportUrl: https://github.com/TrinaxCode/mirrorlab/issues
+Author: TrinaxCode
+PackageName: MirrorLab
+PackageUrl: https://github.com/TrinaxCode/mirrorlab
+License: GPL-2.0-only
+LicenseUrl: https://github.com/TrinaxCode/mirrorlab/blob/main/THIRD_PARTY_LICENSES.md
+Copyright: Copyright (c) 2026 TrinaxCode
+ShortDescription: Virtual camera for video calls with background blur, auto-framing and hand-gesture control.
+Description: >-
+  MirrorLab turns your webcam into a studio virtual camera for Zoom, Google Meet,
+  Microsoft Teams, Discord and OBS. It runs locally on the CPU with background blur
+  and replacement, auto-framing, studio lighting, a privacy shutter and hand-gesture
+  control. No video ever leaves your computer.
+Moniker: mirrorlab
+Tags:
+  - webcam
+  - virtual-camera
+  - background-blur
+  - auto-framing
+  - video-conferencing
+  - gestures
+  - privacy
+ReleaseNotesUrl: https://github.com/TrinaxCode/mirrorlab/releases/tag/v3.0.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

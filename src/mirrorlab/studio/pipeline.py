@@ -36,7 +36,7 @@ from .light import StudioLight
 from .privacy import AwayDetector, PrivacyShutter
 from .reactions import ReactionStage
 from .settings import StudioSettings
-from .state import StudioState
+from .state import HealthIssue, StudioState
 
 __all__ = ["FrameResult", "Perception", "Segmenter", "StudioPipeline"]
 
@@ -109,6 +109,17 @@ class StudioPipeline:
         self.state = state if state is not None else StudioState.from_settings(settings, has_image)
         self.state.has_replace_image = has_image
         state = self.state
+
+        if segmenter is not None and getattr(segmenter, "reason_code", "") == "model_fallback":
+            reason = str(getattr(segmenter, "reason", "") or "fell back to selfie segmenter")
+            self.state.report_issue(
+                HealthIssue(
+                    "segmentation_model_fallback",
+                    "warning",
+                    reason,
+                    "Run `mirrorlab models --download selfie_multiclass` to enable the multiclass model.",
+                )
+            )
 
         self.background = BackgroundProcessor(
             mode=state.background,
@@ -201,12 +212,16 @@ class StudioPipeline:
         self.background.set_mode(state.background)
         if self.background.needs_mask and not covered:
             mask = None
+            seg_frame: Optional[np.ndarray] = None
             if self.segmenter is not None and getattr(self.segmenter, "available", False):
+                seg_frame = _shrink(frame, settings.segmentation_width)
                 try:
-                    mask = self.segmenter.process(_shrink(frame, settings.segmentation_width), stamp)
+                    mask = self.segmenter.process(seg_frame, stamp)
                 except Exception as exc:
                     log.warning("segmentation failed on frame %d: %s", self._index, exc)
-            work = self.background.apply(work, mask)
+            work = self.background.apply(work, mask, motion_frame=seg_frame)
+        else:
+            self._idle_segmenter()
         timings["background"] = (time.perf_counter() - t0) * 1000.0
 
         # ---- framing -------------------------------------------------------
@@ -239,6 +254,15 @@ class StudioPipeline:
             shutter_level=self.shutter.level,
             timings_ms=timings,
         )
+
+    def _idle_segmenter(self) -> None:
+        """Tell the segmenter it is not in use, so a past failure streak is forgotten."""
+        resetter = getattr(self.segmenter, "reset", None)
+        if callable(resetter):
+            try:
+                resetter()
+            except Exception as exc:  # idling must never cost a frame
+                log.debug("segmenter reset failed: %s", exc)
 
     def cover_frame(self, now: Optional[float] = None) -> np.ndarray:
         """A fully covered frame, for when the camera itself is lost.

@@ -59,7 +59,9 @@ Not installed by default; each is behind an extra.
 | **black** | `dev` | MIT | Formatting | Development only |
 | **mypy** | `dev` | MIT | Static type checking | Development only |
 | **mkdocs-material** | `docs` | MIT | Building the documentation site | Development only |
-| **Pillow** | — | MIT-CMU (HPND) | **GIF export.** `save_gif()` imports PIL lazily and raises a clear message if it is missing | Keep the notice |
+| **Pillow** | `gif`, `dev`, `all` | MIT-CMU (HPND) | **GIF export** (and tray icon loading when `desktop-extras` is installed). Imported lazily | Keep the notice |
+| **pystray** | `desktop-extras` | LGPL-3.0 | Optional system tray icon for the desktop app. Imported lazily; disabled silently when absent | Keep licence notice; allow relinking/replacement of the LGPL library when redistributing |
+| **pynput** | `desktop-extras` | LGPL-3.0 | Optional global hotkeys for the desktop app. Imported lazily; disabled silently when absent | Keep licence notice; allow relinking/replacement of the LGPL library when redistributing |
 
 **Pillow is not currently in any extra.** GIF recording works only if Pillow happens to be
 installed (`pip install pillow`). The MP4 still saves without it and a warning is logged.
@@ -155,7 +157,10 @@ subprocess bridge that talks to a separately-installed virtual camera over a pip
 keeps the two works independent. Both options are tracked in [ROADMAP.md](ROADMAP.md).
 
 The same reasoning applies to any future GPL or AGPL integration: optional extra, never a
-default.
+default. The desktop app's optional system tray (`pystray`) and global hotkeys (`pynput`) are
+**LGPL-3.0** and follow the same discipline: they live behind the opt-in `desktop-extras` extra
+(`pip install "mirrorlab[desktop-extras]"`), are never included in default installs or `all`,
+and are imported lazily so default installations remain purely permissive.
 
 **Packaged apps.** A bundled app is a combined work, so the installers published on the
 release page are distributed under **GPL-2.0**, with the corresponding source in this
