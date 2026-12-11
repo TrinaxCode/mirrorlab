@@ -36,12 +36,9 @@ Released 2026-01-15. Details in [CHANGELOG.md](CHANGELOG.md#200---2026-01-15).
 Goal: make the released thing easier to install, easier to trust and easier to embed. No
 new perception models — this milestone is about the edges around what already works.
 
-- [ ] **PyPI release.** Publish `mirrorlab` so `pip install mirrorlab` works, with wheels
-      built for 3.9–3.12 on all three platforms. Update the README's install section to put
-      the package first and the source build second.
-- [ ] **Homebrew formula.** `brew install trinaxcode/tap/mirrorlab` for macOS, including the
-      Python dependency set as a formula resource so the pinned MediaPipe/NumPy/OpenCV
-      combination is reproduced exactly.
+- [~] **Homebrew Cask.** Manifest template ready at `packaging/homebrew/mirrorlab.rb` (with
+      `packaging/scripts/update_manifests.py`); publishing to `Homebrew/homebrew-cask` or a tap
+      is tracked under [v3.1](#v31--signing-validation-and-distribution).
 - [x] **Wire up `--air-draw`.** The flag and the `air_draw` config key now create the canvas
       before the first frame, so `mirrorlab run --air-draw` works without also pressing `d`.
 - [x] **Wire up `--reactions`.** `show_reactions` / `reactions_dir` are now read by the app,
@@ -70,16 +67,74 @@ new perception models — this milestone is about the edges around what already 
 
 ## v2.2 — the desktop app (shipped)
 
+Released 2026-11-02. Details in [CHANGELOG.md](CHANGELOG.md#220---2026-11-02).
+
 - [x] A windowed app for Windows, macOS and Linux with a live preview and every control.
 - [x] Installers built and smoke-tested by CI: `.deb`, `.tar.gz`, `.exe`, portable `.zip`, `.dmg`.
 - [x] A website with SEO, a download page and opt-in analytics, on Firebase Hosting.
-- [ ] **Notarised macOS build** (needs an Apple Developer ID) and an Intel build.
-- [ ] **Windows code signing**, so SmartScreen stops warning on first run.
-- [ ] **Bundled virtual camera driver** so Windows and macOS no longer need OBS.
 
 ---
 
-## v2.3 — perception depth
+## v3.0 — shipped
+
+Released 2026-12-11. Details in [CHANGELOG.md](CHANGELOG.md#300---2026-12-11).
+
+- [x] **Reliable studio core.** Per-frame pipeline exception isolation so one bad frame never
+      stops camera output; background camera reopen with exponential backoff; setup-failure
+      camera cleanup; fail-closed stale segmentation masks (5 failures or 0.5 s); structured
+      `StudioState.health` issues; and Linux `v4l2loopback` detection matching
+      `card_label="MirrorLab"` and sysfs drivers.
+- [x] **Desktop app UX & power features.** One-click presets honouring `studio.json`, real OS
+      camera names queried off the UI thread with refresh (`↻`), Linux and Windows 11 output
+      device selector, inline runtime health badges with a *How to fix* dialog, non-freezing
+      close, bounded preview rendering, and optional system tray + global hotkeys via
+      `pip install "mirrorlab[desktop-extras]"` (LGPL-3.0, lazily imported).
+- [x] **Mask quality & public benchmark.** Soft probability preservation, core-only hole
+      closing, multi-person blob pruning (`min_blob_ratio=0.15`), fast luminance-guided edge
+      refinement (`cv2.boxFilter`), motion-adaptive temporal smoothing, opt-in
+      `selfie_multiclass` model (Apache-2.0, with automatic fallback to `selfie`), and
+      reproducible CPU benchmark (`scripts/bench_mask.py`, [docs/BENCHMARK.md](docs/BENCHMARK.md)).
+- [x] **Experimental native Windows 11 virtual camera.** MIT-licensed C++ COM Media Foundation
+      source (`native/windows-vcam/`, `src/mirrorlab/studio/mfcam.py`) using
+      `MFCreateVirtualCamera` with no OBS or GPL dependency, built in CI for x64 and ARM64.
+      Marked experimental until signed and validated on Windows hardware.
+- [x] **Packaging & CI hardening.** Single version source parsed via AST
+      (`packaging/scripts/read_version.py`), frozen `vcam` backend import self-test in
+      `--self-test` and `packaging/gui_smoke.py`, exact artifact completeness gates in
+      `release.yml`, `mypy` in `ci.yml`, and ready-to-submit Homebrew Cask, winget and Flathub
+      manifest templates (`packaging/scripts/update_manifests.py`).
+- [x] **Astro website.** Rebuilt `web/` as a static Astro site in Spanish (`/`) and English
+      (`/en/`) with OS-detecting downloads, per-OS install guides, the browser demo as a React
+      island, strict CSP without inline scripts, and structured data reading
+      `src/mirrorlab/version.py`.
+
+---
+
+## v3.1 — signing, validation and distribution
+
+Goal: sign the binaries, validate the native Windows camera on real hardware, and publish to
+package managers so installation requires zero manual workarounds.
+
+- [ ] **macOS notarisation** (needs an Apple Developer ID) and an Intel (`x86_64`) build.
+- [ ] **Windows code signing via SignPath** (or equivalent OSS code-signing programme) so
+      SmartScreen stops warning on first run, including signing `MirrorLabVCam.dll` and
+      `mirrorlab-vcam.exe`.
+- [ ] **Hardware validation of the Windows 11 native virtual camera.** Run the full acceptance
+      checklist in [`native/windows-vcam/README.md`](native/windows-vcam/README.md) on real
+      x64 and ARM64 Windows 11 machines across Windows Camera, Zoom, Meet and Teams, and
+      evaluate a DXGI path if GPU-oriented consumers require it.
+- [ ] **PyPI release.** Publish `mirrorlab` so `pip install mirrorlab` works, with wheels
+      built for Python 3.9–3.12 on all three platforms. Update the README's install section to
+      put the package first and the source build second.
+- [ ] **Publish store manifests.** Submit the templates in `packaging/` to
+      `Homebrew/homebrew-cask` (or a tap), `microsoft/winget-pkgs` and Flathub once v3.0
+      release checksums are published.
+- [ ] **Native macOS virtual camera** (CoreMediaIO Camera Extension) so macOS also works
+      without OBS.
+
+---
+
+## Future — perception depth
 
 Goal: use the signals the Tasks API already produces but MirrorLab ignores today. No new
 model downloads — this is about reading what is already there.
@@ -113,7 +168,7 @@ model downloads — this is about reading what is already there.
 
 ---
 
-## v3.0 — platform and ecosystem
+## Future — platform and ecosystem
 
 Goal: turn MirrorLab from an application into something other things are built on. Both
 items here need an interface agreed before code is written; open an issue to discuss.

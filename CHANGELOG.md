@@ -9,23 +9,101 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-11
+
 ### Added
 
-- Web: the hero is now a dark "stage" with a call tile you can drive: press *Open palm*, *I love
-  you* or *Thumbs up* and the picture reacts, press again to return to the animation.
-- Web: the features are a bento of five drawn screens (background, framing, light, shutter,
-  reactions) instead of a text list.
-- Community files: `GOVERNANCE.md`, `SUPPORT.md`, `.github/CODEOWNERS`, Dependabot for pip, npm and
-  Actions, `.editorconfig`, decision records in `docs/adr/`, `docs/RELEASING.md` and
+- **Desktop app features** (`src/mirrorlab/desktop/`, `docs/DESKTOP.md`):
+  - One-click **Presets** (*Meeting*, *Stream*, *Privacy*, *Clean*, plus user-defined profiles
+    from `studio.json`), layering defaults → preset → `studio.json` → live controls, with a
+    toast fallback on invalid config instead of failing to open.
+  - **Real OS camera names** queried on a background thread (`system_profiler` on macOS,
+    `/sys/class/video4linux/*/name` on Linux with loopback outputs filtered out, and a
+    best-effort PowerShell query on Windows), plus a refresh (`↻`) button.
+  - **Output device selector** on Linux (`v4l2loopback` `/dev/videoN` or Automatic) and Windows
+    11 (*OBS Virtual Camera* vs the experimental *MirrorLab native camera*).
+  - **Inline runtime health badges** (`ERROR`, `WARNING`, `INFO`) below the preview with dismiss
+    support and a **How to fix** dialog offering copyable fix commands.
+  - **Optional system tray and global hotkeys** via `pip install "mirrorlab[desktop-extras]"`
+    (`pystray` and `pynput`, LGPL-3.0, lazily imported and silently disabled when absent or on
+    Linux Wayland): tray menu with show/hide, camera toggle, privacy, presets submenu and
+    close-to-tray preference, plus configurable global shortcuts (`Ctrl+Alt+P`, `Ctrl+Alt+B`,
+    `Ctrl+Alt+C`).
+- **Experimental native Windows 11 virtual camera** (`native/windows-vcam/`,
+  `src/mirrorlab/studio/mfcam.py`): MIT-licensed C++ COM in-process Media Foundation source
+  using `MFCreateVirtualCamera` (RGB32 and NV12 at 1280×720 and 640×480, 30 fps) fed over
+  service-owned shared memory with no OBS or GPL dependency. Built in CI for x64 and ARM64
+  (`.github/workflows/windows-vcam.yml`); not yet signed or hardware-validated on Windows.
+- **Mask quality & public benchmark** (`docs/BENCHMARK.md`, `scripts/bench_mask.py`):
+  - Opt-in **Selfie Multiclass** segmentation model (`segmentation_model="multiclass"`,
+    Apache-2.0, downloaded on demand with SHA-256 verification and automatic fallback to
+    `selfie`).
+  - Reproducible CPU benchmark script (`scripts/bench_mask.py`) comparing `selfie` vs
+    `multiclass` across `raw`, `legacy`, `guided` and `guided+temporal` refinement modes
+    (latency p50/p95, IoU, Boundary F1, flicker).
+- **Website (Astro)** (`web/`): dedicated multi-page static site in Spanish (`/`) and English
+  (`/en/`) with a landing page, OS-detecting download page, per-OS install guide, interactive
+  browser demo as a React island, and `/sitemap.xml` → `/sitemap-index.xml` redirect.
+- **Packaging & distribution manifests** (`packaging/`): Homebrew Cask
+  (`packaging/homebrew/mirrorlab.rb`), winget 1.6.0 (`packaging/winget/`), and Flathub
+  (`packaging/flatpak/`) manifest templates with `packaging/scripts/update_manifests.py`, plus
+  `packaging/scripts/read_version.py` for AST version parsing without importing the package.
+- **CI & release hardening**: `mypy --follow-imports=silent src/mirrorlab/studio` in
+  `.github/workflows/ci.yml`; frozen `vcam` backend import check in
+  `mirrorlab desktop --self-test` and `packaging/gui_smoke.py`; single-version-source and exact
+  artifact completeness verification in `.github/workflows/release.yml`; release build
+  provenance (`gh attestation verify`).
+- **Community files**: `GOVERNANCE.md`, `SUPPORT.md`, `.github/CODEOWNERS`, Dependabot for pip,
+  npm and Actions, `.editorconfig`, decision records in `docs/adr/`, `docs/RELEASING.md` and
   `docs/TRANSLATING.md`, plus contribution licence terms and desktop/web guidance in
   `CONTRIBUTING.md`.
-- Release builds publish build provenance (`gh attestation verify`).
 
 ### Changed
 
-- Web: a cool studio palette with two accents, tally red for "on" and lens blue for "act", and
-  alternating light and dark sections.
+- **Website migrated to Astro** (`web/`): rebuilt from a Vite SPA into a static Astro site
+  shipping JavaScript only for the demo React island, OS detection on the download page and the
+  opt-in analytics switch; structured data now reads the app version directly from
+  `src/mirrorlab/version.py`; studio palette with tally red and lens blue accents.
+- **Person mask refinement** (`src/mirrorlab/detectors/segmentation.py`,
+  `src/mirrorlab/studio/background.py`): replaced hard-thresholded `legacy` refinement with
+  soft probability preservation, multi-person blob pruning (`min_blob_ratio=0.15`), core-only
+  hole closing, a fast luminance-guided filter (`cv2.boxFilter`, no `opencv-contrib`
+  dependency), and motion-adaptive temporal smoothing.
+- **Desktop preview & shutdown** (`src/mirrorlab/desktop/window.py`): skips preview conversion
+  when the window is minimised/hidden or the frame is unchanged, bounds preview scaling with
+  `cv2.INTER_AREA` into a reused `tk.PhotoImage`, and stops the camera session on a background
+  thread so closing the window never freezes the UI.
 - GitHub Discussions are enabled and the repository homepage points to the Firebase site.
+
+### Fixed
+
+- **Studio reliability & error isolation** (`src/mirrorlab/studio/session.py`,
+  `src/mirrorlab/studio/state.py`): per-frame pipeline exceptions no longer stop the virtual
+  camera output; camera reopen runs on a background thread with exponential backoff so a hung
+  driver cannot block output; setup failures cleanly release the camera; recurring runtime
+  problems are surfaced through `StudioState.health` with rate-limited logging.
+- **Linux `v4l2loopback` detection** (`src/mirrorlab/studio/vcam.py`): `_loopback_devices` now
+  detects devices created with the documented `card_label="MirrorLab"` command and checks sysfs
+  for the `v4l2loopback` driver in addition to generic loopback/dummy/virtual names.
+- **Windows native virtual camera Frame Server interfaces** (`native/windows-vcam/`): linked KS
+  GUIDs via `ksguid.lib`, published positive top-down RGB32 strides, and implemented source and
+  stream service, KS and allocator-control interfaces.
+- **Web unit tests under Node 26** (`web/src/test/setup.ts`): added an in-memory `Storage`
+  fallback when Node shadows jsdom's `localStorage`.
+
+### Security
+
+- **Fail-closed stale segmentation masks** (`src/mirrorlab/detectors/segmentation.py`): bounded
+  fallback reuse to at most 5 consecutive failed frames or 0.5 s (`STALE_MASK_MAX_FAILURES`,
+  `STALE_MASK_MAX_AGE`) before returning `None`, ensuring background effects fail closed
+  (whole-frame blur) rather than reusing a stale mask indefinitely.
+- **Strict CSP without inline scripts on the Astro site**
+  (`web/src/integrations/externalize-inline-scripts.ts`): Astro-emitted inline scripts are
+  externalised into `dist/assets/` at build time so `firebase.json` keeps inline script
+  execution disabled.
+- **Shared-memory trust boundary documented** (`native/windows-vcam/PROTOCOL.md`,
+  `native/windows-vcam/README.md`): documented the `Global\` shared-memory ACL and multi-user
+  machine limitations for the experimental Windows 11 native virtual camera.
 
 ## [2.2.0] - 2026-11-02
 
@@ -284,7 +362,8 @@ The original prototype (removed from the tree in 2.1.0; see the git history).
 - A `config.json` with the image directory, display size and confidence thresholds.
 - Spanish-language documentation, example images and setup scripts.
 
-[Unreleased]: https://github.com/TrinaxCode/mirrorlab/compare/v2.2.0...HEAD
+[Unreleased]: https://github.com/TrinaxCode/mirrorlab/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/TrinaxCode/mirrorlab/compare/v2.2.0...v3.0.0
 [2.2.0]: https://github.com/TrinaxCode/mirrorlab/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/TrinaxCode/mirrorlab/releases/tag/v2.1.0
 [2.0.0]: https://github.com/TrinaxCode/mirrorlab/releases/tag/v2.0.0
