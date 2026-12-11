@@ -10,6 +10,7 @@ import argparse
 import importlib.util
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -84,7 +85,7 @@ def update_manifests(
     windows_sha = checksums[artifacts["windows"]].upper()
     linux_sha = checksums[artifacts["linux"]].lower()
 
-    updated_files: List[Path] = []
+    rendered: Dict[Path, str] = {}
     pkg_dir = Path(packaging_dir)
 
     # 1. Homebrew Cask
@@ -104,8 +105,7 @@ def update_manifests(
         str(cask_path),
         flags=re.MULTILINE,
     )
-    cask_path.write_text(cask_text, encoding="utf-8")
-    updated_files.append(cask_path)
+    rendered[cask_path] = cask_text
 
     # 2. winget version manifest
     winget_version_path = pkg_dir / "winget" / "TrinaxCode.MirrorLab.yaml"
@@ -117,8 +117,7 @@ def update_manifests(
         str(winget_version_path),
         flags=re.MULTILINE,
     )
-    winget_version_path.write_text(wv_text, encoding="utf-8")
-    updated_files.append(winget_version_path)
+    rendered[winget_version_path] = wv_text
 
     # 3. winget installer manifest
     winget_installer_path = pkg_dir / "winget" / "TrinaxCode.MirrorLab.installer.yaml"
@@ -155,8 +154,7 @@ def update_manifests(
             str(winget_installer_path),
             flags=re.MULTILINE,
         )
-    winget_installer_path.write_text(wi_text, encoding="utf-8")
-    updated_files.append(winget_installer_path)
+    rendered[winget_installer_path] = wi_text
 
     # 4. winget locale manifest
     winget_locale_path = pkg_dir / "winget" / "TrinaxCode.MirrorLab.locale.en-US.yaml"
@@ -175,8 +173,7 @@ def update_manifests(
         str(winget_locale_path),
         flags=re.MULTILINE,
     )
-    winget_locale_path.write_text(wl_text, encoding="utf-8")
-    updated_files.append(winget_locale_path)
+    rendered[winget_locale_path] = wl_text
 
     # 5. Flatpak manifest
     flatpak_yml_path = pkg_dir / "flatpak" / "io.github.trinaxcode.MirrorLab.yml"
@@ -196,8 +193,7 @@ def update_manifests(
         str(flatpak_yml_path),
         flags=re.MULTILINE,
     )
-    flatpak_yml_path.write_text(fp_text, encoding="utf-8")
-    updated_files.append(flatpak_yml_path)
+    rendered[flatpak_yml_path] = fp_text
 
     # 6. Flatpak AppStream metainfo
     metainfo_path = pkg_dir / "flatpak" / "io.github.trinaxcode.MirrorLab.metainfo.xml"
@@ -216,10 +212,38 @@ def update_manifests(
             rf"\g<1>{version}\g<2>",
             str(metainfo_path),
         )
-    metainfo_path.write_text(meta_text, encoding="utf-8")
-    updated_files.append(metainfo_path)
+    rendered[metainfo_path] = meta_text
 
-    return updated_files
+    def require_fields(path: Path, pattern: str, expected: str, label: str, *, digest: bool = False) -> None:
+        values = re.findall(pattern, rendered[path], flags=re.MULTILINE)
+        if not values or any(
+            value != expected or (digest and not _SHA256_RE.fullmatch(value)) for value in values
+        ):
+            raise ValueError(f"Unexpected {label} in {path}: {values!r}; expected {expected!r}")
+
+    require_fields(cask_path, r'^\s*version\s+"([^"]+)"', version, "version")
+    require_fields(cask_path, r'^\s*sha256\s+"([^"]+)"', macos_sha, "SHA-256 digest", digest=True)
+    for path in (winget_version_path, winget_installer_path, winget_locale_path):
+        require_fields(path, r"^PackageVersion:[ \t]*(\S+)", version, "version")
+    require_fields(winget_installer_path, r"^\s*InstallerUrl:[ \t]*(\S+)", windows_url, "version URL")
+    require_fields(
+        winget_installer_path, r"^\s*InstallerSha256:[ \t]*(\S+)", windows_sha, "SHA-256 digest", digest=True
+    )
+    require_fields(
+        winget_locale_path,
+        r"^ReleaseNotesUrl:[ \t]*(\S+)",
+        f"https://github.com/TrinaxCode/mirrorlab/releases/tag/v{version}",
+        "version URL",
+    )
+    require_fields(flatpak_yml_path, r"^\s*url:[ \t]*(\S+)", linux_url, "version URL")
+    require_fields(flatpak_yml_path, r"^\s*sha256:[ \t]*(\S+)", linux_sha, "SHA-256 digest", digest=True)
+    releases = ET.fromstring(rendered[metainfo_path]).findall("./releases/release")
+    if not releases or any(release.get("version") != version for release in releases):
+        raise ValueError(f"Unexpected release version in {metainfo_path}; expected {version!r}")
+
+    for path, content in rendered.items():
+        path.write_text(content, encoding="utf-8")
+    return list(rendered)
 
 
 def main(argv: Optional[List[str]] = None) -> int:

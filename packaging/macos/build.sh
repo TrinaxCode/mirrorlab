@@ -3,7 +3,7 @@
 #
 #   packaging/macos/build.sh <version> [dist-dir]
 #
-# The app is ad-hoc signed so that Apple Silicon will run it, but it is not
+# Pass the already ad-hoc signed and smoke-tested app. It is not
 # notarised (that needs a paid Apple Developer ID): the first launch is
 # right-click > Open. See packaging/README.md.
 set -euo pipefail
@@ -13,7 +13,7 @@ dist="${2:-dist}"
 app="$dist/MirrorLab.app"
 [ -d "$app" ] || { echo "missing $app: run pyinstaller first" >&2; exit 1; }
 
-codesign --force --deep --sign - "$app"
+codesign --verify --strict "$app"
 
 arch="$(uname -m)"
 stage="$(mktemp -d)"

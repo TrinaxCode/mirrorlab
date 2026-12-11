@@ -29,6 +29,9 @@ jobs:
   build:
     name: Build · ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     timeout-minutes: 60
     permissions:
       contents: read
@@ -44,9 +47,9 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
           cache: pip
@@ -88,6 +91,13 @@ jobs:
 
       - name: Freeze the app
         run: pyinstaller --noconfirm --clean packaging/mirrorlab.spec
+
+      - name: Ad-hoc sign the macOS app
+        if: runner.os == 'macOS'
+        run: |
+          # PyInstaller signs the collected Mach-O binaries; sign the outer bundle last.
+          codesign --force --sign - dist/MirrorLab.app
+          codesign --verify --strict dist/MirrorLab.app
 
       - name: Self-test the frozen app (imports, vcam, models, 20 frames)
         shell: bash
@@ -171,11 +181,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
           $version = "${{ steps.version.outputs.version }}"
-          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress }
-          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
-          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          & $iscc "/DAppVersion=$version" packaging\windows\mirrorlab.iss
+          choco install innosetup --version=6.7.1 --allow-downgrade --force -y --no-progress
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+            throw "ISCC.exe not found at $iscc"
+          }
+          try {
+            & $iscc "/DAppVersion=$version" packaging\windows\mirrorlab.iss
+          } finally {
+            if ($LASTEXITCODE -ne 0) { throw "ISCC.exe failed with exit code $LASTEXITCODE" }
+          }
           Compress-Archive -Path dist\MirrorLab -DestinationPath "dist\MirrorLab-$version-windows-portable.zip"
 
       - name: Collect and verify release files
@@ -228,11 +246,11 @@ jobs:
 
       # Build provenance: lets anyone check with `gh attestation verify` that a file was
       # produced by this workflow from this commit.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: release/*
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: MirrorLab-${{ matrix.name }}
           path: release/*
@@ -247,9 +265,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
           merge-multiple: true
@@ -310,15 +328,36 @@ jobs:
           fi
           cat SHA256SUMS.txt
 
-      - name: Create or update the release
+      - name: Render and archive store manifests
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          python3 packaging/scripts/update_manifests.py \
+            --checksums artifacts/SHA256SUMS.txt --version "$VERSION" --release-date "$(date -u +%F)"
+          (
+            cd packaging
+            python3 -m zipfile -c "../artifacts/store-manifests-${VERSION}.zip" \
+              homebrew winget flatpak linux/mirrorlab.desktop icons/mirrorlab-512.png icons/mirrorlab.svg
+          )
+
+      - name: Verify draft assets and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
-          # Release notes: the matching CHANGELOG section, else GitHub's generated notes.
-          awk -v v="$VERSION" '
-            $0 ~ "^## \\[" v "\\]" { on=1; next }
+          # Escape the version as a literal ERE; ENVIRON avoids awk -v escape processing.
+          awk '
+            BEGIN {
+              version = ENVIRON["VERSION"]
+              for (i = 1; i <= length(version); i++) {
+                c = substr(version, i, 1)
+                if (index("\\.^$*+?()[]{}|", c)) escaped = escaped "\\"
+                escaped = escaped c
+              }
+            }
+            $0 ~ "^## \\[" escaped "\\]" { on=1; next }
             on && /^## \[/ { exit }
             on { print }
           ' CHANGELOG.md > notes.md
@@ -330,8 +369,44 @@ jobs:
           The macOS app is not notarised, so the first launch is right-click > Open. Verify downloads with `SHA256SUMS.txt`.
           The packaged apps include pyvirtualcam (GPL-2.0), so these binaries are distributed under GPL-2.0; the source code in this repository stays MIT. See THIRD_PARTY_LICENSES.md.
           NOTES
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" artifacts/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" artifacts/* --title "MirrorLab $VERSION" --notes-file notes.md
+          expected=(
+            "MirrorLab-${VERSION}-windows-setup.exe"
+            "MirrorLab-${VERSION}-windows-portable.zip"
+            "MirrorLab-${VERSION}-macos-arm64.dmg"
+            "mirrorlab_${VERSION}_amd64.deb"
+            "MirrorLab-${VERSION}-linux-x86_64.tar.gz"
+            "SHA256SUMS.txt"
+            "store-manifests-${VERSION}.zip"
+          )
+          paths=()
+          for asset in "${expected[@]}"; do
+            test -s "artifacts/$asset"
+            paths+=("artifacts/$asset")
+          done
+          expected_json="$(printf '%s\n' "${expected[@]}" | jq -Rsc 'split("\n")[:-1] | sort')"
+
+          tag="$GITHUB_REF_NAME"
+          if ! gh release view "$tag" --json isDraft >/dev/null; then
+            gh release create "$tag" --draft --verify-tag --title "MirrorLab $VERSION"
           fi
+          if [ "$(gh release view "$tag" --json isDraft --jq .isDraft)" != true ]; then
+            echo "::error::Release $tag is already public; refusing to overwrite its assets"
+            exit 1
+          fi
+          gh release upload "$tag" "${paths[@]}" --clobber
+          extra_assets="$(
+            gh release view "$tag" --json assets |
+              jq -r --argjson expected "$expected_json" '.assets[].name | select(. as $name | $expected | index($name) | not)'
+          )"
+          while IFS= read -r asset; do
+            if [ -n "$asset" ]; then
+              gh release delete-asset --yes -- "$tag" "$asset"
+            fi
+          done <<< "$extra_assets"
+
+          actual_json="$(gh release view "$tag" --json assets | jq -c '[.assets[].name] | sort')"
+          if [ "$actual_json" != "$expected_json" ]; then
+            echo "::error::Draft asset mismatch: expected $expected_json, got $actual_json"
+            exit 1
+          fi
+          gh release edit "$tag" --draft=false --notes-file notes.md

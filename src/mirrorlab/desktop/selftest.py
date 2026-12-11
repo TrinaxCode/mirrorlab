@@ -106,6 +106,9 @@ def run(report_path: str) -> int:
     check("studio pipeline", pipeline)
 
     check("vcam", check_vcam)
+    vcam_result = report["checks"]["vcam"]
+    if report["frozen"] and isinstance(vcam_result, dict) and not vcam_result["available"]:
+        problems.append("vcam")
 
     def vcam_driver() -> str:
         from ..studio.vcam import probe

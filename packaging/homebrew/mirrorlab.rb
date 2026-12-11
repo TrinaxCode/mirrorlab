@@ -1,5 +1,5 @@
 cask "mirrorlab" do
-  version "2.2.0"
+  version "3.0.0"
   sha256 "SHA256_MACOS_ARM64_DMG"
 
   url "https://github.com/TrinaxCode/mirrorlab/releases/download/v#{version}/MirrorLab-#{version}-macos-arm64.dmg"

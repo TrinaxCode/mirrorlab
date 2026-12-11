@@ -168,7 +168,18 @@ class TestSelftestVCam:
         with pytest.raises(RuntimeError, match="backend"):
             selftest.check_vcam()
 
-    def test_selftest_run_records_vcam_check(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    @pytest.mark.parametrize(
+        ("frozen", "available", "expected_exit"),
+        [(False, True, 0), (False, False, 0), (True, False, 1)],
+    )
+    def test_selftest_run_records_vcam_check(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        frozen: bool,
+        available: bool,
+        expected_exit: int,
+    ) -> None:
         from mirrorlab.desktop import selftest
         from mirrorlab.studio.vcam import VCamStatus
 
@@ -178,10 +189,13 @@ class TestSelftestVCam:
         fake_pkg.__version__ = "0.15.0"  # type: ignore[attr-defined]
         fake_pkg.camera = fake_camera_mod  # type: ignore[attr-defined]
 
+        monkeypatch.setattr(sys, "frozen", frozen, raising=False)
         real_import = selftest.importlib.import_module
 
         def fake_import(name: str, package: Optional[str] = None) -> Any:
             if name == "pyvirtualcam":
+                if not available:
+                    raise ModuleNotFoundError(name=name)
                 return fake_pkg
             if name == "pyvirtualcam.camera":
                 return fake_camera_mod
@@ -212,9 +226,13 @@ class TestSelftestVCam:
 
         report_file = tmp_path / "self-test.json"
         exit_code = selftest.run(str(report_file))
-        assert exit_code == 0
+        assert exit_code == expected_exit
         report = json.loads(report_file.read_text(encoding="utf-8"))
-        assert report["ok"] is True
+        assert report["ok"] is (expected_exit == 0)
+        assert report["failed"] == (["vcam"] if expected_exit else [])
+        if not available:
+            assert report["checks"]["vcam"]["available"] is False
+            return
         assert report["checks"]["vcam"] == {
             "available": True,
             "version": "0.15.0",
@@ -378,6 +396,41 @@ class TestUpdateManifests:
         cask2 = (pkg_copy / "homebrew" / "mirrorlab.rb").read_text(encoding="utf-8")
         assert 'version "3.1.0"' in cask2
         assert f'sha256 "{sha_dmg2}"' in cask2
+
+    @pytest.mark.parametrize(
+        ("bad_field", "message"), [(None, "Expected pattern"), ("version", "version"), ("digest", "digest")]
+    )
+    def test_render_failure_leaves_all_templates_unchanged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bad_field: Optional[str], message: str
+    ) -> None:
+        updater = _load_module("_test_render_failure", PACKAGING_DIR / "scripts" / "update_manifests.py")
+        pkg_copy = self._copy_templates(tmp_path / "packaging")
+        metainfo = pkg_copy / "flatpak" / "io.github.trinaxcode.MirrorLab.metainfo.xml"
+        if bad_field is None:
+            metainfo.write_text("<component />", encoding="utf-8")
+        else:
+            replace = updater._replace_required
+
+            def corrupt_render(text: str, pattern: str, replacement: str, label: str, **kwargs: Any) -> str:
+                result = replace(text, pattern, replacement, label, **kwargs)
+                if bad_field == "version" and label == str(metainfo):
+                    return result.replace('version="3.1.0"', 'version="3.0.0"')
+                if bad_field == "digest" and label.endswith(".rb"):
+                    return result.replace("a" * 64, "z" * 64)
+                return result
+
+            monkeypatch.setattr(updater, "_replace_required", corrupt_render)
+        before = {path: path.read_bytes() for path in pkg_copy.rglob("*") if path.is_file()}
+        sums = tmp_path / "SHA256SUMS.txt"
+        sums.write_text(
+            f"{'a' * 64}  MirrorLab-3.1.0-macos-arm64.dmg\n"
+            f"{'b' * 64}  MirrorLab-3.1.0-windows-setup.exe\n"
+            f"{'c' * 64}  MirrorLab-3.1.0-linux-x86_64.tar.gz\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match=message):
+            updater.update_manifests("3.1.0", sums, pkg_copy)
+        assert {path: path.read_bytes() for path in before} == before
 
     def test_update_manifests_fails_when_artifact_missing_from_checksums(self, tmp_path: Path) -> None:
         updater = _load_module(

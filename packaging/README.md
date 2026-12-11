@@ -28,14 +28,16 @@ dist/MirrorLab/MirrorLab --self-test self-test.json          # imports, vcam bac
 python packaging/gui_smoke.py dist/MirrorLab/MirrorLab --self-test-report self-test.json
 ```
 
-On macOS, run both checks against `dist/MirrorLab.app/Contents/MacOS/MirrorLab`.
+On macOS, ad-hoc sign the outer bundle with `codesign --force --sign - dist/MirrorLab.app`
+before running both checks against `dist/MirrorLab.app/Contents/MacOS/MirrorLab`. Build
+the DMG from that same bundle without re-signing it.
 
 Package it:
 
 ```bash
-packaging/linux/build.sh 2.2.0 dist       # .deb + .tar.gz
-packaging/macos/build.sh 2.2.0 dist       # .dmg
-iscc /DAppVersion=2.2.0 packaging\windows\mirrorlab.iss     # setup .exe
+packaging/linux/build.sh 3.0.0 dist       # .deb + .tar.gz
+packaging/macos/build.sh 3.0.0 dist       # .dmg
+iscc /DAppVersion=3.0.0 packaging\windows\mirrorlab.iss     # setup .exe
 ```
 
 `src/mirrorlab/version.py` is the single source of truth for the release version. `mirrorlab.spec`
@@ -61,21 +63,23 @@ Before a GitHub release is created, CI enforces the following gates:
 4. **Exact artifact completeness.** Each OS job checks that its exact expected installer files
    exist and are non-empty; the `publish` job checks all five installers (`windows-setup.exe`,
    `windows-portable.zip`, `macos-arm64.dmg`, `amd64.deb`, `linux-x86_64.tar.gz`) and a
-   non-empty `SHA256SUMS.txt` before creating or updating the GitHub release.
+   non-empty `SHA256SUMS.txt`. CI uploads to a draft, verifies the exact asset set (including
+   the store manifest ZIP), then publishes. It will not replace assets on a public release.
 5. **Continuous integration.** `.github/workflows/ci.yml` runs `ruff`, `black`, `pytest`, and
    `mypy --follow-imports=silent src/mirrorlab/studio` (Linux, Python 3.12).
 
 ## Distribution manifests
 
 Templates for Homebrew Cask, winget and Flathub live under `packaging/` with `SHA256_*`
-placeholders. After a GitHub release finishes and publishes `SHA256SUMS.txt`, fill every
-manifest in one command:
+placeholders. CI fills and validates every template against the release version and
+`SHA256SUMS.txt` before publishing `store-manifests-<version>.zip`. The templates in Git
+keep their placeholders; CI does not commit the rendered manifests. To render them locally:
 
 ```bash
 python packaging/scripts/update_manifests.py \
-  --version 2.2.0 \
+  --version 3.0.0 \
   --checksums path/to/SHA256SUMS.txt \
-  --release-date 2026-11-02
+  --release-date "$(date -u +%F)"
 ```
 
 ### Homebrew Cask (`packaging/homebrew/mirrorlab.rb`)
@@ -115,6 +119,11 @@ Uses winget multi-file manifest schema `1.6.0` for the Inno Setup installer
 Uses `io.github.trinaxcode.MirrorLab.yml`, `io.github.trinaxcode.MirrorLab.metainfo.xml`
 (referencing screenshots in `docs/media/`), and reuses `packaging/linux/mirrorlab.desktop`
 and `packaging/icons/`.
+
+For Flathub review: `--device=all` is needed for virtual-camera **output**. MirrorLab's
+v4l2loopback backend must open the host's dynamically numbered `/dev/videoN` node for
+writing. The camera portal provides capture streams, not writable V4L2 output devices.
+The host must still load v4l2loopback and grant the user permission to write to that device.
 
 1. Update the manifest and AppStream release entry with `update_manifests.py`.
 2. Validate locally on Linux:
