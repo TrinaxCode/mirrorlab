@@ -44,6 +44,9 @@ jobs:
           - os: ubuntu-24.04
             python-version: "3.11"
             coverage: true
+          - os: ubuntu-24.04
+            python-version: "3.12"
+            typecheck: true
     steps:
       - uses: actions/checkout@v4
 
@@ -80,6 +83,10 @@ jobs:
 
       - name: Format check (black)
         run: python -m black --check --diff src tests
+
+      - name: Type check (mypy)
+        if: matrix.typecheck
+        run: python -m mypy --follow-imports=silent src/mirrorlab/studio
 
       - name: Tests
         run: >

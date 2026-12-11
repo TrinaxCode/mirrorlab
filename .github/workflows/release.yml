@@ -65,32 +65,90 @@ jobs:
 
       - id: version
         shell: bash
-        run: echo "version=$(python -c 'import mirrorlab; print(mirrorlab.__version__)')" >> "$GITHUB_OUTPUT"
+        run: |
+          set -euo pipefail
+          file_version="$(python packaging/scripts/read_version.py)"
+          pkg_version="$(python -c 'import mirrorlab; print(mirrorlab.__version__)')"
+          if [ "$file_version" != "$pkg_version" ]; then
+            echo "::error::src/mirrorlab/version.py ($file_version) does not match imported mirrorlab.__version__ ($pkg_version)"
+            exit 1
+          fi
+          echo "version=$file_version" >> "$GITHUB_OUTPUT"
 
-      - name: Check the tag matches the version
+      - name: Check the tag matches version.py
         if: startsWith(github.ref, 'refs/tags/v')
         shell: bash
         run: |
+          set -euo pipefail
           expected="v${{ steps.version.outputs.version }}"
           if [ "$GITHUB_REF_NAME" != "$expected" ]; then
-            echo "::error::tag $GITHUB_REF_NAME does not match the package version ($expected)"
+            echo "::error::tag $GITHUB_REF_NAME does not match src/mirrorlab/version.py ($expected)"
             exit 1
           fi
 
       - name: Freeze the app
         run: pyinstaller --noconfirm --clean packaging/mirrorlab.spec
 
-      - name: Self-test the frozen app (imports, models, 20 frames)
+      - name: Self-test the frozen app (imports, vcam, models, 20 frames)
         shell: bash
         run: |
+          set -euo pipefail
           exe="dist/MirrorLab/MirrorLab"
           [ "$RUNNER_OS" = "Windows" ] && exe="dist/MirrorLab/MirrorLab.exe"
+          [ "$RUNNER_OS" = "macOS" ] && exe="dist/MirrorLab.app/Contents/MacOS/MirrorLab"
           "$exe" --self-test self-test.json || { cat self-test.json || true; exit 1; }
           cat self-test.json
 
+      - name: Verify frozen app version matches version.py and tag
+        shell: bash
+        env:
+          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_FULL: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import os
+          import plistlib
+          import sys
+          from pathlib import Path
+
+          expected = os.environ["EXPECTED_VERSION"]
+          report = json.loads(Path("self-test.json").read_text(encoding="utf-8"))
+          reported = str(report.get("version", ""))
+          if reported != expected:
+              print(
+                  f"::error::frozen app reported version {reported!r}, expected {expected!r} (from version.py)",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          ref_full = os.environ.get("REF_FULL", "")
+          ref_name = os.environ.get("REF_NAME", "")
+          if ref_full.startswith("refs/tags/v") and ref_name != f"v{reported}":
+              print(
+                  f"::error::tag {ref_name!r} does not match frozen app version 'v{reported}'",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          plist_path = Path("dist/MirrorLab.app/Contents/Info.plist")
+          if plist_path.is_file():
+              plist = plistlib.loads(plist_path.read_bytes())
+              for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+                  if plist.get(key) != expected:
+                      print(
+                          f"::error::Info.plist {key}={plist.get(key)!r} does not match {expected!r}",
+                          file=sys.stderr,
+                      )
+                      sys.exit(1)
+          print(f"ok: frozen version {reported} matches version.py" + (f" and tag {ref_name}" if ref_full.startswith("refs/tags/v") else ""))
+          PY
+
       - name: Open the window and wait for the first frame (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a -s "-screen 0 1280x800x24" python packaging/gui_smoke.py dist/MirrorLab/MirrorLab
+        run: xvfb-run -a -s "-screen 0 1280x800x24" python packaging/gui_smoke.py dist/MirrorLab/MirrorLab --self-test-report self-test.json
 
       - name: Open the window and wait for the first frame
         if: runner.os != 'Linux'
@@ -99,7 +157,7 @@ jobs:
           exe="dist/MirrorLab/MirrorLab"
           [ "$RUNNER_OS" = "Windows" ] && exe="dist/MirrorLab/MirrorLab.exe"
           [ "$RUNNER_OS" = "macOS" ] && exe="dist/MirrorLab.app/Contents/MacOS/MirrorLab"
-          python packaging/gui_smoke.py "$exe"
+          python packaging/gui_smoke.py "$exe" --self-test-report self-test.json
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
@@ -120,13 +178,53 @@ jobs:
           & $iscc "/DAppVersion=$version" packaging\windows\mirrorlab.iss
           Compress-Archive -Path dist\MirrorLab -DestinationPath "dist\MirrorLab-$version-windows-portable.zip"
 
-      - name: Collect the release files
+      - name: Collect and verify release files
         shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET_OS: ${{ matrix.name }}
         run: |
-          mkdir release
-          cp dist/*.tar.gz dist/*.deb dist/*.dmg dist/*.exe dist/*.zip release/ 2>/dev/null || true
+          set -euo pipefail
+          mkdir -p release
+          case "$TARGET_OS" in
+            linux)
+              expected=(
+                "mirrorlab_${VERSION}_amd64.deb"
+                "MirrorLab-${VERSION}-linux-x86_64.tar.gz"
+              )
+              ;;
+            macos)
+              expected=(
+                "MirrorLab-${VERSION}-macos-arm64.dmg"
+              )
+              ;;
+            windows)
+              expected=(
+                "MirrorLab-${VERSION}-windows-setup.exe"
+                "MirrorLab-${VERSION}-windows-portable.zip"
+              )
+              ;;
+            *)
+              echo "::error::Unknown matrix target OS: $TARGET_OS"
+              exit 1
+              ;;
+          esac
+
+          missing=()
+          for file in "${expected[@]}"; do
+            if [ ! -s "dist/$file" ]; then
+              missing+=("$file")
+            else
+              cp "dist/$file" "release/$file"
+            fi
+          done
+
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::Missing or empty expected release artifacts for $TARGET_OS: ${missing[*]}"
+            ls -la dist || true
+            exit 1
+          fi
           ls -la release
-          test -n "$(ls -A release)"
 
       # Build provenance: lets anyone check with `gh attestation verify` that a file was
       # produced by this workflow from this commit.
@@ -156,10 +254,60 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Checksums
+      - name: Verify version and full release artifact set
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
+          set -euo pipefail
+          file_version="$(python3 packaging/scripts/read_version.py)"
+          if [ -z "$VERSION" ] || [ "$VERSION" != "$file_version" ]; then
+            echo "::error::Build version ($VERSION) does not match src/mirrorlab/version.py ($file_version)"
+            exit 1
+          fi
+          if [ "$GITHUB_REF_NAME" != "v${VERSION}" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version v${VERSION}"
+            exit 1
+          fi
+
+          expected=(
+            "MirrorLab-${VERSION}-windows-setup.exe"
+            "MirrorLab-${VERSION}-windows-portable.zip"
+            "MirrorLab-${VERSION}-macos-arm64.dmg"
+            "mirrorlab_${VERSION}_amd64.deb"
+            "MirrorLab-${VERSION}-linux-x86_64.tar.gz"
+          )
+
+          missing=()
+          for file in "${expected[@]}"; do
+            if [ ! -s "artifacts/$file" ]; then
+              missing+=("$file")
+            fi
+          done
+
+          if [ "${#missing[@]}" -ne 0 ]; then
+            echo "::error::Cannot publish incomplete release; missing or empty artifacts: ${missing[*]}"
+            ls -la artifacts || true
+            exit 1
+          fi
+          ls -la artifacts
+
+      - name: Checksums
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
           cd artifacts
-          sha256sum * > SHA256SUMS.txt
+          sha256sum \
+            "MirrorLab-${VERSION}-linux-x86_64.tar.gz" \
+            "MirrorLab-${VERSION}-macos-arm64.dmg" \
+            "MirrorLab-${VERSION}-windows-portable.zip" \
+            "MirrorLab-${VERSION}-windows-setup.exe" \
+            "mirrorlab_${VERSION}_amd64.deb" \
+            > SHA256SUMS.txt
+          if [ ! -s SHA256SUMS.txt ]; then
+            echo "::error::SHA256SUMS.txt is missing or empty"
+            exit 1
+          fi
           cat SHA256SUMS.txt
 
       - name: Create or update the release
@@ -167,6 +315,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
+          set -euo pipefail
           # Release notes: the matching CHANGELOG section, else GitHub's generated notes.
           awk -v v="$VERSION" '
             $0 ~ "^## \\[" v "\\]" { on=1; next }

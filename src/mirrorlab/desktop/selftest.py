@@ -19,9 +19,40 @@ from typing import Any, Dict, List
 
 from ..version import __version__
 
-__all__ = ["run"]
+__all__ = ["check_vcam", "run"]
 
 FRAMES = 20
+
+
+def check_vcam() -> Dict[str, Any]:
+    """Import ``pyvirtualcam`` (when installed/bundled) and report its backends without opening a device."""
+    try:
+        module = importlib.import_module("pyvirtualcam")
+    except ModuleNotFoundError as exc:
+        if exc.name == "pyvirtualcam":
+            return {"available": False, "backends": [], "detail": "pyvirtualcam not installed"}
+        raise
+
+    camera_mod = getattr(module, "camera", None)
+    if camera_mod is None:
+        try:
+            camera_mod = importlib.import_module("pyvirtualcam.camera")
+        except ImportError:
+            camera_mod = None
+
+    backends_map = getattr(camera_mod, "BACKENDS", None) if camera_mod is not None else None
+    if backends_map is None:
+        backends_map = getattr(module, "BACKENDS", None)
+
+    backends = sorted(str(name) for name in backends_map) if isinstance(backends_map, dict) else []
+    if not backends:
+        raise RuntimeError("pyvirtualcam imported but registered no virtual camera backends")
+
+    return {
+        "available": True,
+        "version": str(getattr(module, "__version__", "unknown")),
+        "backends": backends,
+    }
 
 
 def run(report_path: str) -> int:
@@ -74,13 +105,15 @@ def run(report_path: str) -> int:
 
     check("studio pipeline", pipeline)
 
-    def vcam() -> str:
+    check("vcam", check_vcam)
+
+    def vcam_driver() -> str:
         from ..studio.vcam import probe
 
         status = probe()
         return "ready" if status.ready else "not ready (" + "; ".join(status.fixes[:1]) + ")"
 
-    check("virtual camera", vcam)  # informational: CI runners have no virtual camera
+    check("virtual camera", vcam_driver)  # informational: CI runners have no virtual camera
 
     report["ok"] = not problems
     report["failed"] = problems

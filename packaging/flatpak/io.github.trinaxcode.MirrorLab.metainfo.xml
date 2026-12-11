@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.trinaxcode.MirrorLab</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-2.0-only</project_license>
+  <name>MirrorLab</name>
+  <summary>Virtual camera with background blur, auto-framing and hand-gesture control</summary>
+  <developer id="io.github.trinaxcode">
+    <name>TrinaxCode</name>
+  </developer>
+  <launchable type="desktop-id">io.github.trinaxcode.MirrorLab.desktop</launchable>
+  <description>
+    <p>
+      MirrorLab turns your webcam into a local studio virtual camera for Zoom, Google Meet,
+      Microsoft Teams, Discord and OBS. All processing runs locally on your CPU and no video
+      ever leaves your computer.
+    </p>
+    <ul>
+      <li>Background blur, solid green/black backdrop, or custom image replacement</li>
+      <li>Automatic face framing and balanced studio lighting</li>
+      <li>One-click or hand-gesture privacy shutter and live call reactions</li>
+      <li>Local snapshots saved straight to your Pictures folder</li>
+    </ul>
+    <p>
+      Publishing to video-call apps on Linux uses the v4l2loopback kernel module on the host.
+      The packaged binary bundles pyvirtualcam (GPL-2.0); MirrorLab's own source code is MIT.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/TrinaxCode/mirrorlab</url>
+  <url type="bugtracker">https://github.com/TrinaxCode/mirrorlab/issues</url>
+  <url type="vcs-browser">https://github.com/TrinaxCode/mirrorlab</url>
+  <url type="help">https://github.com/TrinaxCode/mirrorlab/blob/main/docs/STUDIO.md</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Live studio preview with background blur, auto-framing and gesture controls</caption>
+      <image>https://raw.githubusercontent.com/TrinaxCode/mirrorlab/main/docs/media/desktop-live-en.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Idle studio window before starting the virtual camera</caption>
+      <image>https://raw.githubusercontent.com/TrinaxCode/mirrorlab/main/docs/media/desktop-idle-en.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Privacy shutter covering the camera feed</caption>
+      <image>https://raw.githubusercontent.com/TrinaxCode/mirrorlab/main/docs/media/desktop-covered-en.png</image>
+    </screenshot>
+  </screenshots>
+  <categories>
+    <category>AudioVideo</category>
+    <category>Video</category>
+  </categories>
+  <supports>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </supports>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="2.2.0" date="2026-11-02" />
+  </releases>
+</component>
