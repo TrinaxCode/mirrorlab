@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 from typing import Any, Dict, Optional
 
@@ -18,10 +18,17 @@ from ..config import _xdg_config_home
 from ..studio.settings import BACKGROUND_MODES
 from .strings import LANGUAGES
 
-__all__ = ["PREFS_FILENAME", "DesktopPrefs", "prefs_path"]
+__all__ = ["DEFAULT_HOTKEYS", "OUTPUTS", "PREFS_FILENAME", "DesktopPrefs", "prefs_path"]
 
 PREFS_FILENAME = "desktop.json"
-OUTPUTS = ("vcam", "none")
+OUTPUTS = ("vcam", "native", "none")
+
+#: Default global hotkey bindings (active when ``mirrorlab[desktop-extras]`` is installed).
+DEFAULT_HOTKEYS: Dict[str, str] = {
+    "privacy": "Ctrl+Alt+P",
+    "background_next": "Ctrl+Alt+B",
+    "camera_toggle": "Ctrl+Alt+C",
+}
 
 
 def prefs_path() -> Path:
@@ -32,12 +39,16 @@ def prefs_path() -> Path:
 class DesktopPrefs:
     language: str = ""  # "" means follow the system
     camera: int = 0
+    preset: str = ""
     background: str = "blur"
     background_image: str = ""
     auto_frame: bool = True
     studio_light: bool = True
     gesture_control: bool = True
     output: str = "vcam"
+    output_device: str = ""
+    close_to_tray: bool = True
+    hotkeys: Dict[str, str] = field(default_factory=lambda: dict(DEFAULT_HOTKEYS))
 
     @classmethod
     def from_mapping(cls, raw: Any) -> "DesktopPrefs":
@@ -50,6 +61,15 @@ class DesktopPrefs:
                 continue
             value = raw[item.name]
             default = getattr(prefs, item.name)
+            if item.name == "hotkeys":
+                if isinstance(value, dict):
+                    merged = dict(DEFAULT_HOTKEYS)
+                    for action in DEFAULT_HOTKEYS:
+                        candidate = value.get(action)
+                        if isinstance(candidate, str) and len(candidate) <= 128:
+                            merged[action] = candidate.strip()
+                    prefs.hotkeys = merged
+                continue
             if isinstance(default, bool):
                 valid = isinstance(value, bool)
             elif isinstance(default, int):

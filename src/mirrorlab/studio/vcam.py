@@ -168,6 +168,9 @@ class VCamStatus:
     backend: str = ""
     details: List[str] = field(default_factory=list)
     fixes: List[str] = field(default_factory=list)
+    devices: List[str] = field(default_factory=list)
+    native_available: bool = False
+    native_detail: str = ""
 
     def to_dict(self) -> dict:
         return {
@@ -177,6 +180,9 @@ class VCamStatus:
             "backend": self.backend,
             "details": list(self.details),
             "fixes": list(self.fixes),
+            "devices": list(self.devices),
+            "native_available": self.native_available,
+            "native_detail": self.native_detail,
         }
 
 
@@ -265,6 +271,7 @@ def probe(sysfs_root: Optional[Path] = None, card_label: str = DEFAULT_CARD_LABE
     if system == "Linux":
         status.backend = "v4l2loopback"
         devices = _loopback_devices(sysfs_root, card_label)
+        status.devices = list(devices)
         if devices:
             status.details.append("loopback device(s): " + ", ".join(devices))
         else:
@@ -276,7 +283,8 @@ def probe(sysfs_root: Optional[Path] = None, card_label: str = DEFAULT_CARD_LABE
         status.ready = has_module and bool(devices)
     elif system in {"Darwin", "Windows"}:
         status.backend = "obs"
-        if _obs_installed():
+        obs_found = _obs_installed()
+        if obs_found:
             status.details.append("OBS Studio found")
             if system == "Darwin":
                 status.details.append(
@@ -285,7 +293,18 @@ def probe(sysfs_root: Optional[Path] = None, card_label: str = DEFAULT_CARD_LABE
         else:
             status.details.append("OBS Studio not found (its virtual camera is what apps will see)")
             status.fixes.append("Install OBS Studio from https://obsproject.com, then open it once")
-        status.ready = has_module and _obs_installed()
+        status.ready = has_module and obs_found
+        if system == "Windows":
+            from .mfcam import probe_native
+
+            native_ok, native_detail = probe_native()
+            status.native_available = native_ok
+            status.native_detail = native_detail
+            if native_ok:
+                status.details.append(native_detail)
+                if not status.ready:
+                    status.ready = True
+                    status.backend = "native"
     else:  # pragma: no cover - unsupported platform
         status.details.append(f"unsupported platform: {system}")
     return status
@@ -317,12 +336,16 @@ def _explain_open_failure(exc: Exception) -> str:
 
 
 def open_sink(kind: str, device: Optional[str] = None) -> FrameSink:
-    """Build a sink from a CLI name: ``vcam``, ``none`` or ``memory``."""
+    """Build a sink from a CLI name: ``vcam``, ``native``, ``none`` or ``memory``."""
     kind = kind.lower()
     if kind in {"vcam", "virtual", "auto"}:
         return VirtualCameraSink(device=device)
+    if kind in {"native", "mfcam"}:
+        from .mfcam import WindowsVirtualCameraSink
+
+        return WindowsVirtualCameraSink()
     if kind in {"none", "null"}:
         return NullSink()
     if kind == "memory":
         return MemorySink()
-    raise ValueError(f"unknown output {kind!r}; choose vcam, none or memory")
+    raise ValueError(f"unknown output {kind!r}; choose vcam, native, none or memory")

@@ -58,6 +58,9 @@ cli = ["rich>=13.0", "PyYAML>=6.0"]
 # opt-in extra and is deliberately NOT part of `all`, so installing MirrorLab
 # never pulls a GPL package unless you ask for it by name.
 vcam = ["pyvirtualcam>=0.11"]
+# System tray icon and global hotkeys. Both are LGPL-3.0, so they stay opt-in
+# and lazily imported (never part of the default install or `all`).
+desktop-extras = ["pystray>=0.19", "pynput>=1.7"]
 # Builds the double-click apps (see packaging/). Build-time only.
 packaging = ["pyinstaller>=6.10"]
 dev = [

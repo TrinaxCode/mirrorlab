@@ -18,9 +18,10 @@ from ..camera import CameraError
 from ..config import Config
 from ..studio.session import StudioSession
 from ..studio.settings import StudioSettings
-from ..studio.state import ActionResult
+from ..studio.state import ActionResult, HealthIssue
 from ..studio.vcam import FrameSink, OutputError, open_sink
 from ..utils.logging import get_logger
+from .devices import resolve_output_sink
 
 __all__ = ["StudioRunner"]
 
@@ -71,6 +72,7 @@ class StudioRunner:
         *,
         camera: int = 0,
         output: str = "vcam",
+        output_device: Optional[str] = None,
         snapshot_dir: "str | Path" = "captures",
         synthetic: bool = False,
         source: "int | str | Path | None" = None,
@@ -90,12 +92,16 @@ class StudioRunner:
             self._frame = None
             self._sequence = 0
 
+        if sink is None:
+            sink_kind, sink_device = resolve_output_sink(output, output_device or "")
+            sink = open_sink(sink_kind) if sink_device is None else open_sink(sink_kind, device=sink_device)
+
         config = Config.load(overrides={"camera_index": camera, "headless": True})
         session = StudioSession(
             settings,
             config,
             source=camera if source is None else source,
-            sink=sink or (open_sink("none") if output == "none" else open_sink("vcam")),
+            sink=sink,
             control=False,
             synthetic=synthetic,
             snapshot_dir=snapshot_dir,
@@ -141,6 +147,13 @@ class StudioRunner:
         if session is None or not self.running:
             return {}
         return session._status()
+
+    def health(self) -> Tuple[HealthIssue, ...]:
+        """Current health issues reported by the running session, or ``()``."""
+        session = self._session
+        if session is None or not self.running:
+            return ()
+        return session.state.health_snapshot()
 
     # ------------------------------------------------------------------ #
     def _deposit(self, frame: np.ndarray) -> None:
