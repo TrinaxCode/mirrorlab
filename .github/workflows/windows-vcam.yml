@@ -1,0 +1,40 @@
+name: Experimental Windows 11 native camera
+on:
+  push:
+    paths:
+      - 'native/windows-vcam/**'
+      - 'src/mirrorlab/studio/mfcam.py'
+      - 'tests/test_mfcam.py'
+      - '.github/workflows/windows-vcam.yml'
+  pull_request:
+    paths:
+      - 'native/windows-vcam/**'
+      - 'src/mirrorlab/studio/mfcam.py'
+      - 'tests/test_mfcam.py'
+      - '.github/workflows/windows-vcam.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, ARM64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure experimental native camera
+        run: cmake -S native/windows-vcam -B build-vcam -A ${{ matrix.arch }}
+      - name: Build experimental native camera
+        run: cmake --build build-vcam --config Release --parallel
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mirrorlab-vcam-experimental-${{ matrix.arch }}
+          if-no-files-found: error
+          path: |
+            build-vcam/Release/MirrorLabVCam.dll
+            build-vcam/Release/mirrorlab-vcam.exe
+            native/windows-vcam/README.md
+            native/windows-vcam/PROTOCOL.md
+            native/windows-vcam/LICENSE
