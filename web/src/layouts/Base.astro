@@ -1,0 +1,82 @@
+---
+import "../styles/global.css";
+import versionSource from "../../../src/mirrorlab/version.py?raw";
+import Footer from "../components/site/Footer.astro";
+import Header from "../components/site/Header.astro";
+import { COPY } from "../content/site-copy";
+import { STRINGS, nextLang, type Lang } from "../lib/i18n";
+import { jsonLd, pageUrl, parseVersion, serializeJsonLd, type Page } from "../lib/seo";
+import { AUTHOR_NAME, AUTHOR_URL, SITE_NAME, SITE_URL } from "../lib/site";
+
+interface Props {
+  lang: Lang;
+  /** `null` for pages search engines should not index (404). */
+  page: Page | null;
+}
+
+const { lang, page } = Astro.props;
+const copy = COPY[lang];
+const meta = page ? copy.meta[page] : { title: `404 · ${SITE_NAME}`, description: copy.notFound.title };
+const image = `${SITE_URL}/og-${lang}.png`;
+const other = nextLang(lang);
+---
+
+<!doctype html>
+<html lang={STRINGS[lang].htmlLang}>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{meta.title}</title>
+    <meta name="description" content={meta.description} />
+    <meta name="author" content={AUTHOR_NAME} />
+    {
+      page ? (
+        <Fragment>
+          <meta name="robots" content="index,follow,max-image-preview:large,max-snippet:-1" />
+          <link rel="canonical" href={pageUrl(page, lang)} />
+          <link rel="alternate" hreflang="es" href={pageUrl(page, "es")} />
+          <link rel="alternate" hreflang="en" href={pageUrl(page, "en")} />
+          <link rel="alternate" hreflang="x-default" href={pageUrl(page, "es")} />
+          <link rel="me" href={AUTHOR_URL} />
+          <meta property="og:type" content="website" />
+          <meta property="og:site_name" content={SITE_NAME} />
+          <meta property="og:title" content={meta.title} />
+          <meta property="og:description" content={meta.description} />
+          <meta property="og:url" content={pageUrl(page, lang)} />
+          <meta property="og:locale" content={STRINGS[lang].seo.ogLocale} />
+          <meta property="og:locale:alternate" content={STRINGS[other].seo.ogLocale} />
+          <meta property="og:image" content={image} />
+          <meta property="og:image:width" content="1200" />
+          <meta property="og:image:height" content="630" />
+          <meta property="og:image:alt" content={STRINGS[lang].seo.ogTitle} />
+          <meta name="twitter:card" content="summary_large_image" />
+          <meta name="twitter:title" content={meta.title} />
+          <meta name="twitter:description" content={meta.description} />
+          <meta name="twitter:image" content={image} />
+          <meta name="twitter:image:alt" content={STRINGS[lang].seo.ogTitle} />
+          <script
+            is:inline
+            type="application/ld+json"
+            set:html={serializeJsonLd(jsonLd(lang, page, parseVersion(versionSource)))}
+          />
+        </Fragment>
+      ) : (
+        <meta name="robots" content="noindex" />
+      )
+    }
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="theme-color" content="#0f1013" />
+    <meta name="color-scheme" content="dark" />
+  </head>
+  <body>
+    <a class="skip-link" href="#main">{copy.skip}</a>
+    <Header lang={lang} page={page} />
+    <main id="main" tabindex="-1">
+      <slot />
+    </main>
+    <Footer lang={lang} />
+  </body>
+</html>

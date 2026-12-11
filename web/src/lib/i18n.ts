@@ -402,7 +402,7 @@ const es = {
     repo: "Ver el repositorio en GitHub",
     license: "Licencia MIT",
     privacy: "Privacidad: el vídeo nunca sale del navegador.",
-    built: "Hecho con Vite, React y MediaPipe Tasks Vision.",
+    built: "Hecho con Astro, React y MediaPipe Tasks Vision.",
     createdBy: "Creado por",
     author: "TrinaxCode",
     stats: {
@@ -825,7 +825,7 @@ const en: Dict = {
       refused: "Your browser asks not to be tracked, so they stay off.",
       failed: "They could not load (a blocker?). The site works the same.",
     },
-    built: "Built with Vite, React and MediaPipe Tasks Vision.",
+    built: "Built with Astro, React and MediaPipe Tasks Vision.",
   },
   common: {
     on: "Yes",

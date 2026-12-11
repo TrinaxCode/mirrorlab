@@ -72,7 +72,7 @@ jobs:
       - name: Smoke-test the deployment
         if: steps.creds.outputs.enabled == 'true'
         run: |
-          for path in / /en/ /sitemap.xml /robots.txt; do
+          for path in / /en/ /download/ /demo/ /sitemap-index.xml /robots.txt; do
             code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 "https://mirrorlabapp.web.app$path")
             echo "$path -> HTTP $code"
             test "$code" = "200"

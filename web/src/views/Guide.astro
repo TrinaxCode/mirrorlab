@@ -1,0 +1,89 @@
+---
+import Base from "../layouts/Base.astro";
+import { COPY } from "../content/site-copy";
+import { STRINGS, type Lang } from "../lib/i18n";
+import { routeFor } from "../lib/seo";
+import { REPO_URL } from "../lib/site";
+
+interface Props {
+  lang: Lang;
+}
+
+const { lang } = Astro.props;
+const copy = COPY[lang].guide;
+const { install, download } = STRINGS[lang];
+type Os = keyof typeof copy.permissions;
+const order: Os[] = ["windows", "macos", "linux"];
+const systems = order.map((id) => ({
+  id,
+  name: install.platforms.find((platform) => platform.id === id)!.name,
+  steps: install.platforms.find((platform) => platform.id === id)!.steps,
+}));
+---
+
+<Base lang={lang} page="guide">
+  <div class="wrap page-head">
+    <h1 class="display text-[clamp(2.75rem,8vw,5.5rem)]">{copy.title}</h1>
+    <p class="measure mt-5 text-lg text-ink-soft">{copy.lead}</p>
+    <nav class="mt-7 flex flex-wrap gap-2" aria-label={copy.jump}>
+      {systems.map((system) => <a class="btn btn-quiet" href={`#${system.id}`}>{system.name}</a>)}
+    </nav>
+    <p class="measure mt-6 text-ink-soft">
+      {download.steps[2]!.body}
+      <a class="link" href={routeFor("download", lang)}>{COPY[lang].nav.download}</a>
+    </p>
+  </div>
+
+  {
+    systems.map((system) => (
+      <section id={system.id} class="band" aria-labelledby={`${system.id}-title`}>
+        <div class="wrap split">
+          <div>
+            <h2 id={`${system.id}-title`} class="heading text-4xl sm:text-5xl">
+              {system.name}
+            </h2>
+            <p class="mt-3 text-sm text-ink-soft">{copy.pythonTitle}. {install.notOnPypi}</p>
+          </div>
+          <div class="min-w-0">
+            <ol class="steps">
+              {system.steps.map((step) => (
+                <li>
+                  <h3 class="text-xl font-semibold">{step.title}</h3>
+                  {"body" in step && <p class="measure mt-1 leading-relaxed text-ink-soft">{step.body}</p>}
+                  {"code" in step && (
+                    <pre class="code mt-3"><code>{step.code}</code></pre>
+                  )}
+                </li>
+              ))}
+            </ol>
+            <h3 class="mt-8 text-xl font-semibold">{copy.permissionsTitle}</h3>
+            <p class="measure mt-1 leading-relaxed text-ink-soft">{copy.permissions[system.id]}</p>
+          </div>
+        </div>
+      </section>
+    ))
+  }
+
+  <section id="troubleshooting" class="band" aria-labelledby="trouble">
+    <div class="wrap split">
+      <h2 id="trouble" class="heading text-4xl sm:text-5xl">{copy.troubleTitle}</h2>
+      <div class="min-w-0">
+        <p class="measure text-lg text-ink-soft">{copy.troubleLead}</p>
+        <pre class="code mt-3"><code>mirrorlab doctor</code></pre>
+        <div class="mt-6">
+          {
+            copy.troubles.map((item) => (
+              <details class="faq">
+                <summary>{item.q}</summary>
+                <p class="measure pb-5 leading-relaxed text-ink-soft">{item.a}</p>
+              </details>
+            ))
+          }
+        </div>
+        <p class="mt-6">
+          <a class="link" href={`${REPO_URL}/blob/main/docs/STUDIO.md`} rel="noreferrer noopener">{copy.docs}</a>
+        </p>
+      </div>
+    </div>
+  </section>
+</Base>

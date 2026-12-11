@@ -1,0 +1,23 @@
+---
+import Base from "../layouts/Base.astro";
+import DemoApp from "../components/DemoApp";
+import { COPY } from "../content/site-copy";
+import type { Lang } from "../lib/i18n";
+
+interface Props {
+  lang: Lang;
+}
+
+const { lang } = Astro.props;
+const copy = COPY[lang].demo;
+---
+
+<Base lang={lang} page="demo">
+  <h1 class="sr-only">{copy.title}</h1>
+  <noscript>
+    <p class="wrap page-head text-lg">{copy.noScript}</p>
+  </noscript>
+  <DemoApp lang={lang} client:only="react">
+    <p slot="fallback" class="wrap page-head min-h-[70vh] text-lg text-ink-soft">{copy.loading}</p>
+  </DemoApp>
+</Base>

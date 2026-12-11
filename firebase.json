@@ -18,6 +18,11 @@
         "source": "/en/index.html",
         "destination": "/en/",
         "type": 301
+      },
+      {
+        "source": "/sitemap.xml",
+        "destination": "/sitemap-index.xml",
+        "type": 301
       }
     ],
     "headers": [

@@ -1,0 +1,25 @@
+---
+import Base from "../layouts/Base.astro";
+import { COPY } from "../content/site-copy";
+import { routeFor } from "../lib/seo";
+
+// Firebase serves one 404 page for every missing URL, so it speaks both languages.
+const languages = ["es", "en"] as const;
+---
+
+<Base lang="es" page={null}>
+  <div class="wrap page-head min-h-[60vh]">
+    <h1 class="display text-[clamp(4rem,18vw,10rem)]">404</h1>
+    {
+      languages.map((lang) => (
+        <div class="mt-6" lang={lang}>
+          <p class="text-xl">{COPY[lang].notFound.title}</p>
+          <p class="text-ink-soft">{COPY[lang].notFound.body}</p>
+          <a class="link" href={routeFor("home", lang)}>
+            {COPY[lang].notFound.home}
+          </a>
+        </div>
+      ))
+    }
+  </div>
+</Base>
