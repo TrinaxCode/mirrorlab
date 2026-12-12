@@ -7,7 +7,7 @@ import { AUTHOR_NAME, AUTHOR_URL, RELEASES_URL, REPO_URL, SITE_NAME, SITE_URL } 
 export const PAGES = ["home", "download", "guide", "demo"] as const;
 export type Page = (typeof PAGES)[number];
 
-export const SCREENSHOT = "/screenshots/desktop-app.png";
+export const SCREENSHOT = "/media/app-studio-look.jpg";
 
 export function routeFor(page: Page, lang: Lang): string {
   return page === "home" ? pathForLang(lang) : `${pathForLang(lang)}${page}/`;

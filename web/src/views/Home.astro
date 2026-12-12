@@ -1,5 +1,6 @@
 ---
 import Base from "../layouts/Base.astro";
+import { StudioDemo } from "../components/StudioDemo";
 import { COPY } from "../content/site-copy";
 import { STRINGS, type Lang } from "../lib/i18n";
 import { routeFor } from "../lib/seo";
@@ -11,9 +12,9 @@ interface Props {
 const { lang } = Astro.props;
 const copy = COPY[lang].home;
 const strings = STRINGS[lang];
-const still = strings.download.screenshot.src;
 const longestHold = Math.max(...strings.control.rows.map((row) => row.hold));
 const seconds = new Intl.NumberFormat(lang, { minimumFractionDigits: 1 });
+const introVideoSrc = `/media/mirrorlab-intro-${lang}.mp4`;
 ---
 
 <Base lang={lang} page="home">
@@ -30,27 +31,76 @@ const seconds = new Intl.NumberFormat(lang, { minimumFractionDigits: 1 });
       <p class="mt-4 text-sm text-ink-soft">{copy.terms}</p>
 
       <figure class="stage mt-12">
-        <input type="checkbox" id="pause-demo" class="pause-box" />
         <div class="bezel">
-          <div class="glass">
-            <picture class="moving">
-              <source media="(prefers-reduced-motion: reduce)" srcset={still} />
-              <img
-                src={`/screenshots/desktop-demo-${lang}.gif`}
-                alt={copy.mediaAlt}
-                width="900"
-                height="546"
-                fetchpriority="high"
-              />
-            </picture>
-            <img class="still" src={still} alt={copy.mediaAlt} width="1080" height="655" loading="lazy" />
+          <div class="glass video-shell" data-intro-player>
+            <video
+              src={introVideoSrc}
+              poster="/media/mirrorlab-intro-poster.jpg"
+              controls
+              playsinline
+              preload="metadata"
+              width="1600"
+              height="1048"
+              aria-label={copy.videoAriaLabel}
+            >
+              <a href={introVideoSrc}>{copy.videoFallback}</a>
+            </video>
+            <button
+              type="button"
+              class="video-play-btn"
+              data-video-play
+              aria-label={copy.videoPlay}
+            >
+              <svg viewBox="0 0 24 24" class="ml-1 h-8 w-8" fill="currentColor" aria-hidden="true">
+                <polygon points="6,4 20,12 6,20" />
+              </svg>
+            </button>
           </div>
         </div>
         <figcaption class="mt-3 flex flex-wrap justify-between gap-3 text-sm text-ink-soft">
-          <span>{strings.hero.caption}</span>
-          <label for="pause-demo" class="pause-label">{copy.pause}</label>
+          <span>{copy.videoCaption}</span>
         </figcaption>
       </figure>
+    </div>
+  </section>
+
+  <section class="band bg-paper-deep" id="see-the-app" aria-labelledby="see-app-title">
+    <div class="wrap">
+      <h2 id="see-app-title" class="heading text-4xl sm:text-5xl">{copy.seeAppTitle}</h2>
+      <p class="measure mt-4 text-lg text-ink-soft">{copy.seeAppLead}</p>
+      <div class="mt-10 grid gap-6 md:grid-cols-2">
+        {
+          copy.seeAppShots.map((shot, index) => (
+            <figure class:list={["app-shot", index === 0 && "md:col-span-2"]}>
+              <img
+                src={shot.src}
+                alt={shot.alt}
+                width="1600"
+                height="1048"
+                loading="lazy"
+                decoding="async"
+              />
+              <figcaption class="p-4 sm:p-5">
+                <h3 class="text-lg font-semibold text-ink">{shot.title}</h3>
+                <p class="mt-1 text-sm leading-relaxed text-ink-soft">{shot.caption}</p>
+              </figcaption>
+            </figure>
+          ))
+        }
+      </div>
+    </div>
+  </section>
+
+  <section class="band" id="try" aria-labelledby="try-title">
+    <div class="wrap">
+      <div class="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h2 id="try-title" class="heading text-4xl sm:text-5xl">{copy.tryDemoTitle}</h2>
+          <p class="measure mt-4 text-lg text-ink-soft">{copy.tryDemoLead}</p>
+        </div>
+        <a class="link text-sm" href={routeFor("demo", lang)}>{copy.tryDemoLink}</a>
+      </div>
+      <StudioDemo lang={lang} client:visible />
     </div>
   </section>
 
@@ -179,3 +229,24 @@ const seconds = new Intl.NumberFormat(lang, { minimumFractionDigits: 1 });
     </div>
   </section>
 </Base>
+
+<script>
+  document.querySelectorAll<HTMLElement>("[data-intro-player]").forEach((shell) => {
+    const video = shell.querySelector<HTMLVideoElement>("video");
+    const button = shell.querySelector<HTMLButtonElement>("[data-video-play]");
+    if (!video || !button) return;
+
+    const sync = () => {
+      button.hidden = !video.paused && !video.ended;
+    };
+
+    button.addEventListener("click", () => {
+      void video.play().catch(() => {
+        /* browser blocked play; native controls remain usable */
+      });
+    });
+    video.addEventListener("play", sync);
+    video.addEventListener("pause", sync);
+    video.addEventListener("ended", sync);
+  });
+</script>
