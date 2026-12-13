@@ -258,6 +258,19 @@ class GestureController:
         self.last_progress = 0.0
         self.last_gesture = ""
 
+    def interrupt(self) -> None:
+        """Discard an unconfirmed hold after a gap in detection evidence.
+
+        An action that already fired stays latched until a fresh observation
+        shows the pose was released; a stalled detector is not a release.
+        """
+        self._votes.clear()
+        if self._dwell.armed:
+            self._dwell.reset()
+            self._held = ""
+        self.last_progress = 0.0
+        self.last_gesture = ""
+
     # ------------------------------------------------------------------ #
     @property
     def pending(self) -> str:

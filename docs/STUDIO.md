@@ -161,7 +161,7 @@ Built-in profiles: `meeting`, `stream`, `privacy`, `clean`. Define your own in t
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `width`, `height`, `fps` | `1280`, `720`, `30` | Output size and rate. Both sizes must be even. |
-| `perception_fps` | `10` | Face and hand detections per second (`0` = unlimited). Gestures and framing need little more, and unlimited detection competes with the video path for CPU. |
+| `perception_fps` | `10` | Maximum face and hand detections per second (`0` = unlimited). Gesture confirmation resets if detections stop arriving for too long; on slower machines, setting a lower rate allows for a longer interval between detections. Low rates make gestures less responsive. |
 | `analysis_width` | `480` | Width of the copy the face and hand detectors see. Landmarks are normalised, so this changes cost, not geometry. |
 | `segmentation_width` | `320` | Width of the copy the person segmenter sees (its model works at 256 px). |
 | `background` | `off` | `off`, `blur`, `replace`, `green`, `black`. |
