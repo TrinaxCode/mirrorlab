@@ -8,21 +8,21 @@
    landmarks marks focus and live readouts.
 --------------------------------------------------------------------------- */
 :root {
-  --paper: #0f1013;
-  --paper-deep: #17191e;
-  --ink: #f1f2f4;
-  --ink-soft: #abb0bc;
-  --line: #2c2f38;
-  --tally: #e8421a;
-  --on-tally: #0f1013;
+  --paper: #0f1214;
+  --paper-deep: #161a1d;
+  --ink: #e8ebe6;
+  --ink-soft: #8e979e;
+  --line: #2a3036;
+  --tally: #ff5b38;
+  --on-tally: #0f1214;
   --signal: #86efc0;
   --lens: var(--signal);
 
-  --screen: #090a0d;
-  --screen-raised: #17191e;
-  --screen-line: #2c2f38;
-  --screen-ink: #f1f2f4;
-  --screen-soft: #a0a6b3;
+  --screen: #0f1214;
+  --screen-raised: #1d2226;
+  --screen-line: #2a3036;
+  --screen-ink: #e8ebe6;
+  --screen-soft: #8e979e;
 }
 
 @theme inline {
@@ -343,45 +343,57 @@
     z-index: -1;
     background: radial-gradient(60% 55% at 50% 40%, color-mix(in oklab, var(--tally) 30%, transparent), transparent);
   }
-  .glass img {
+  .glass img,
+  .glass video {
     display: block;
     width: 100%;
     height: auto;
-    aspect-ratio: 900 / 546;
-    object-fit: contain;
+    aspect-ratio: 1600 / 1048;
+    object-fit: cover;
+    background: var(--paper);
   }
-  .glass .still {
-    display: none;
+  .video-shell {
+    position: relative;
   }
-  .pause-box {
+  .video-play-btn {
     position: absolute;
-    opacity: 0;
-    pointer-events: none;
+    inset: 0;
+    margin: auto;
+    width: 4.5rem;
+    height: 4.5rem;
+    display: grid;
+    place-items: center;
+    border-radius: 999px;
+    border: 1px solid color-mix(in oklab, var(--ink) 35%, transparent);
+    background: color-mix(in oklab, var(--tally) 92%, black);
+    color: var(--on-tally);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+    cursor: pointer;
+    transition:
+      transform 160ms,
+      background-color 160ms,
+      opacity 160ms;
   }
-  .pause-box:checked ~ .bezel .moving {
+  .video-play-btn:hover {
+    transform: scale(1.06);
+    background: var(--tally);
+  }
+  .video-play-btn[hidden] {
     display: none;
   }
-  .pause-box:checked ~ .bezel .still {
-    display: block;
-  }
-  .pause-box:checked ~ figcaption .pause-label {
-    background: var(--ink);
-    color: var(--paper);
-  }
-  .pause-box:focus-visible ~ figcaption .pause-label {
-    outline: 2px solid var(--signal);
-    outline-offset: 3px;
-  }
-  .pause-label {
-    cursor: pointer;
+  .app-shot {
+    overflow: hidden;
+    border-radius: 0.75rem;
     border: 1px solid var(--line);
-    border-radius: 999px;
-    padding: 0.35rem 0.8rem;
+    background: var(--paper-deep);
   }
-  @media (prefers-reduced-motion: reduce) {
-    .pause-label {
-      display: none;
-    }
+  .app-shot img {
+    display: block;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 1600 / 1048;
+    object-fit: cover;
+    border-bottom: 1px solid var(--line);
   }
 
   .feature {

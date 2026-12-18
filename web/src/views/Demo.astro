@@ -17,7 +17,5 @@ const copy = COPY[lang].demo;
   <noscript>
     <p class="wrap page-head text-lg">{copy.noScript}</p>
   </noscript>
-  <DemoApp lang={lang} client:only="react">
-    <p slot="fallback" class="wrap page-head min-h-[70vh] text-lg text-ink-soft">{copy.loading}</p>
-  </DemoApp>
+  <DemoApp lang={lang} client:load />
 </Base>

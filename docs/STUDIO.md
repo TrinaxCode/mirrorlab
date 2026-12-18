@@ -195,11 +195,12 @@ Default bindings:
 
 | Gesture | Action | Hold | Why this pose |
 | --- | --- | --- | --- |
-| Open palm | `privacy` (toggle) | 1.6 s | A flat palm is a natural "stop"; the long hold is because people show their palm by accident while talking. |
+| Open palm | `privacy` (toggle) | 1.6 s | A flat palm is a natural "stop"; the long hold is because people show their palm by accident while talking. Only a palm facing the camera counts, never the back of a hand resting on the desk. |
 | Peace sign | `background_next` | 1.0 s | Cycles the usable backgrounds. |
 | Thumbs up | `reaction:thumbs_up` | 0.6 s | |
-| I-love-you | `reaction:love` | 0.6 s | |
+| I-love-you | `reaction:love` | 0.6 s | The thumb counts as out when it sticks past the index knuckle, even if it looks short to the camera. |
 | OK | `reaction:ok` | 0.6 s | |
+| Call me (thumb and pinky out) | `reaction:star` | 0.6 s | A shaka is distinct from every other binding, so it rarely fires by accident. |
 
 In `--preview` a ring fills while you hold a pose, so you can see that you were recognised.
 The ring is drawn only in the preview window, never in the published video.

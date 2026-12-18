@@ -128,7 +128,7 @@ unrecognised". `GestureMatch.scores` carries the full table, sorted descending.
 
 | Emoji | Name | Español | English | Threshold | Exact rule | Demo |
 | --- | --- | --- | --- | --- | --- | --- |
-| 🖐️ | `open_palm` | Palma abierta | Open palm | 0.60 | `extended_count >= 5`, then `0.65 + 0.35·clamp((spread − 0.55)/0.55)`. Requires all five fingers extended and rewards a wide spread. | Spread your hand wide at the camera to reset the state. |
+| 🖐️ | `open_palm` | Palma abierta | Open palm | 0.60 | Index to pinky extended, the thumb not tucked across the palm, and the palm facing the camera (the back of a hand resting on the desk never counts). Scores `base + (1 − base)·clamp((spread − 0.55)/0.55)`, with `base = 0.85` when the thumb is out too and `0.65` otherwise, so a five-finger palm beats partial counting matches. | Spread your hand wide at the camera to reset the state. |
 | ✊ | `fist` | Puño | Fist | 0.55 | `extended_count == 0`, then `0.55 + 0.45·confidence(all five fingers folded)`. | Close your hand to freeze the frame. |
 | ☝️ | `pointing` | Señalando | Pointing | 0.75 | `_pattern(["index"], ["middle","ring","pinky"])` — index extended, three folded. Thumb is ignored. | Point to turn on air-draw, then draw in the air. |
 | ✌️ | `peace` | Victoria | Peace | 0.70 | `_pattern(["index","middle"], ["ring","pinky"])` — a 4-finger pattern, thumb ignored. | Flash a peace sign to cycle to the next filter. |
@@ -150,7 +150,7 @@ unrecognised". `GestureMatch.scores` carries the full table, sorted descending.
 | 👌 | `ok` | Señal OK | OK sign | 0.62 | `0.65·clip((0.55 − pinch_ratio)/0.30) + 0.35·(extended middle+ring+pinky)/3`. The pinch supplies most of the score; the raised fingers confirm it is an OK and not a plain pinch. | OK toggles the HUD. |
 | 🤘 | `rock` | Rock | Rock | 0.75 | `_pattern(["index","pinky"], ["middle","ring"])` — horns. Thumb ignored. | Rock on toggles the `glitch` filter. |
 | 🤙 | `call_me` | Llamada | Call me | 0.70 | `_pattern(["thumb","pinky"], ["index","middle","ring"])` — "hang loose". | Shaka toggles mirror mode. |
-| 🤟 | `ily` | Te quiero | I love you | 0.72 | `_pattern(["thumb","index","pinky"], ["middle","ring"])` — the ASL sign. | The love sign jumps to the `love` filter. |
+| 🤟 | `ily` | Te quiero | I love you | 0.72 | `_pattern(["thumb","index","pinky"], ["middle","ring"])` — the ASL sign. The thumb counts as extended when it reaches far from the index knuckle *or* sticks out past it, straight (`thumb_across <= -0.5`, IP angle >= 150°), so a real hand held up to the camera is not read as `rock`. | The love sign jumps to the `love` filter. |
 | 🖖 | `spock` | Saludo vulcano | Vulcan salute | 0.55 | Hard gate: all four long fingers extended **and** thumb folded, then `clamp((middle_gap − max(inner_gap, outer_gap))/0.45)`, where the gaps are fingertips distances ÷ scale. The middle/ring split must exceed both outer gaps. | Live long and prosper — cycles the HUD theme. |
 | 🔫 | `gun` | Pistola | Gun | 0.68 | Thumb **and** index extended, middle/ring/pinky folded (hard gate), then `0.6 + 0.4·confidence(3 folded)`. | Finger gun toggles the HUD. |
 | 🔍 | `pinch_zoom` | Zoom con pinza | Pinch zoom | 0.60 | Calls the same function as `pinch`. The intent is a two-hand pinch whose span drives zoom; the single-hand case is what the matcher actually scores. | Two-handed zoom is a roadmap item — see [ROADMAP.md](../ROADMAP.md). |
